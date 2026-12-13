@@ -66,7 +66,10 @@ por VPS (`robert`) o por casa (`robert-casa`). Consulta la [guía paso a paso](d
 y las [plantillas sin secretos](deploy/frp/README.md). Solo TCP IPv4 80/443 sale por
 casa; DNS y UDP mediante BadVPN conservan la salida de la VPS.
 
-No se instala automáticamente desde el menú y no requiere reinstalar Netfree.
+En **Protocolos y herramientas → F · FRP / salida por casa** hay un asistente para
+preparar una VPS nueva, importar el paquete en casa, asignar una cuenta y consultar
+el estado. No requiere reinstalar Netfree. Las instalaciones anteriores se detectan
+en modo consulta y nunca se sobrescriben automáticamente.
 
 ## Prueba anterior con Cloudflare (retirada)
 

@@ -244,7 +244,7 @@ atualiza_fun() {
 		"v2ray.sh") ARQ="${SCPinst}/" ;;                                                                                  #Instalacao
 		"budp.sh") ARQ="${SCPinst}/" ;;                                                                                   #Instalacao
 		"name" | "adminkey") ARQ="${SCPdir}/tmp/" ;;                                                                      #Instalacao
-		"hysteria2.py" | "sockspy.sh" | "PDirect.py" | "PPub.py" | "PPriv.py" | "POpen.py" | "PGet.py") ARQ="${SCPinst}/" ;; #Instalacao
+		"hysteria2.py" | "frp.py" | "frp_templates.json" | "sockspy.sh" | "PDirect.py" | "PPub.py" | "PPriv.py" | "POpen.py" | "PGet.py") ARQ="${SCPinst}/" ;; #Instalacao
 		*) ARQ="${SCPfrm}/" ;;                                                                                            #Herramientas
 		esac
 		mv -f ${SCPinstal}/$1 ${ARQ}/$1
@@ -7789,6 +7789,7 @@ nf_pair 13 'Noti-Bot' "$noty" 16 'UDP-ZIVPN' "$ziv"
 nf_pair 14 'Check-user' "$chek" 17 'UDPs Request' "$uds"
 nf_pair 15 'Psiphon' "$psh" 18 'UDP-Custom' "$udpc"
 nf_pair E 'WS-Pro' "$P9" L 'Hysteria 2' "$hy"
+nf_row F 'FRP / salida por casa' ''
 else
 nf_section 'Protocolos'
 nf_row 1 'BadVPN' "${inst[badvpn]}"
@@ -7811,6 +7812,7 @@ nf_row 15 'Psiphon' "$psh"
 nf_row 18 'UDP-Custom' "$udpc"
 nf_row E 'WS-Pro' "$P9"
 nf_row L 'Hysteria 2' "$hy"
+nf_row F 'FRP / salida por casa' ''
 nf_section 'Herramientas'
 nf_row 19 'Archivo online' ''
 nf_row 20 'Firewall' ''
@@ -8773,6 +8775,16 @@ EOF
 		5) addfi ;;
 		esac
 		;;
+	F | f)
+        if [[ -s "${SCPinst}/frp.py" && -s "${SCPinst}/frp_templates.json" ]]; then
+            python3 "${SCPinst}/frp.py"
+        else
+            msg -verm "Falta el modulo FRP. Actualiza los archivos de Netfree."
+        fi
+        msg -ne "Enter para continuar" && read -r
+        menu3
+        ;;
+
 	L | l)
         python3 /etc/VPS-MX/protocolos/hysteria2.py
         msg -ne "Enter para continuar" && read -r

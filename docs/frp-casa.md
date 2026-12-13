@@ -1,8 +1,54 @@
 # Netfree: replicar la salida por casa con FRP
 
 Estado verificado el **12 de diciembre de 2026**, hora de Bogotá. Versión usada:
-**FRP 0.72.1** en ambos extremos. Esta guía documenta la prueba instalada y ofrece
-plantillas para repetirla; no es un instalador automático ni modifica el menú.
+**FRP 0.72.1** en ambos extremos. Esta guía documenta la prueba instalada y las plantillas para repetirla.
+El asistente de **Protocolos y herramientas → F · FRP / salida por casa** facilita
+instalaciones nuevas; las ya existentes se conservan en modo consulta.
+
+## Asistente integrado en el menú
+
+Desde una VPS con Netfree actualizado: `menu` → **Protocolos y herramientas** →
+**F · FRP / salida por casa**. El asistente solicita acciones expresas antes de
+instalar; entrar, consultar estado o volver no modifica servicios.
+
+1. **Preparar VPS nueva:** pide IPv4 pública e IPv4 Tailscale, comprueba colisiones,
+   descarga FRP 0.72.1 con SHA256 de la release oficial, genera PKI/token privados
+   y arranca un frps dedicado. No cambia SSH22 ni Stunnel443. Los puertos de esta
+   primera versión son 7000 de control, 2443 de datos, 19082/19443 internos.
+2. Transferir `/etc/netfree/frp-manager/home-setup.tar.gz` por SCP con host key
+   verificada a casa. Es un paquete **privado** con credenciales de los extremos;
+   no contiene las claves privadas de las CA ni se puede publicar en Git.
+3. En casa, usar el mismo módulo y catálogo `install/frp.py` +
+   `install/frp_templates.json` de este repositorio. No instalar el panel legacy
+   sobre un servidor compartido. Ejecutar `sudo python3 frp.py --home PAQUETE` o
+   elegir **Importar paquete en servidor de casa** desde el asistente. Preinstalar
+   OpenSSH, Stunnel y las dependencias indicadas; el módulo no reemplaza sus servicios
+   administrativos ni instala paquetes globales automáticamente.
+4. Devolver por SCP autenticado `/etc/netfree/frp-manager/home-known-hosts` a la VPS;
+   es la clave host pública doméstica, no una clave privada. Crear antes una cuenta
+   de túnel desde Netfree, con la contraseña deseada y sin sesiones activas.
+5. **Asignar salida a una cuenta SSH nueva:** solicita usuario y archivo de clave
+   host recibido; prueba SOCKS/HTTPS y salida por UID antes de finalizar. Rechaza
+   cuentas administrativas, cadenas de red existentes y usuarios con procesos activos.
+6. Probar el perfil real desde el iPhone. La comprobación por UID no sustituye la
+   prueba de autenticación/TLS del teléfono en su red.
+
+`python3 frp.py --status` solo consulta. **Detener módulo administrado** conserva
+el filtro de la cuenta para que falle sin salida si se apaga el puente; no borra
+credenciales ni realiza una desinstalación completa. La retirada completa está
+documentada más abajo y exige cerrar primero las sesiones de casa.
+
+El estado propio se guarda en `/etc/netfree/frp-manager/state.json` y el frps nuevo
+usa `netfree-frp-server.service` con usuario sin privilegios. Esto difiere de la
+unidad de usuario `frp-test-frps` del ensayo original, descrita más abajo.
+No se adopta automáticamente el ensayo que ya está funcionando: se muestra su
+estado sin tocar sus contraseñas, reglas, servicios ni sesiones. Las instalaciones
+parciales tampoco se sobrescriben; inspeccionar el estado antes de retirarlas o repetir.
+
+Las plantillas del asistente están empaquetadas en `install/frp_templates.json`;
+las pruebas comprueban que coincidan con `deploy/frp/templates/`. Tras cambiar una
+plantilla hay que actualizar ambos. Certificados de prueba: hojas 60 días, CA 90;
+la renovación sigue siendo una tarea explícita, no automática.
 
 ## 1. Qué se consiguió
 

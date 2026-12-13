@@ -428,7 +428,7 @@ verificar_arq() {
 	"budp.sh") ARQ="${SCPinst}/" ;;                                   #Instalacao
 	#"menu")ARQ="/usr/bin";;
 	"name" | "adminkey") ARQ="${SCPdir}/tmp/" ;;                                                        #Instalacao
-	"hysteria2.py" | "sockspy.sh" | "PDirect.py" | "PPub.py" | "PPriv.py" | "POpen.py" | "PGet.py") ARQ="${SCPinst}/" ;; #Instalacao
+	"hysteria2.py" | "frp.py" | "frp_templates.json" | "sockspy.sh" | "PDirect.py" | "PPub.py" | "PPriv.py" | "POpen.py" | "PGet.py") ARQ="${SCPinst}/" ;; #Instalacao
 	*) ARQ="${SCPfrm}/" ;;                                                                              #Herramientas
 	esac
 	mv -f ${SCPinstal}/$1 ${ARQ}/$1

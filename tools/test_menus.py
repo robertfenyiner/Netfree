@@ -26,8 +26,8 @@ class MenuTest(unittest.TestCase):
             script=helpers+'\ndeclare -A inst\nCOLUMNS='+str(width)+'\n'+block
             rendered=subprocess.check_output(['bash','-c',script],text=True)
             rendered=re.sub(r'\x1b\[[0-9;]*m','',rendered)
-            keys=re.findall(r'(?:^|[ \t])(\d{1,2}|E|L)[ \t]{2,}\S',rendered,re.MULTILINE)
-            expected={str(i) for i in range(1,25)}|{'26','27','28','29','0','E','L'}
+            keys=re.findall(r'(?:^|[ \t])(\d{1,2}|E|L|F)[ \t]{2,}\S',rendered,re.MULTILINE)
+            expected={str(i) for i in range(1,25)}|{'26','27','28','29','0','E','L','F'}
             self.assertEqual(set(keys),expected)
             self.assertTrue(all(v==1 for v in Counter(keys).values()),(width,keys))
             self.assertEqual(rendered.count('Volver'),1)
