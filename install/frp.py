@@ -18,6 +18,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -880,6 +881,8 @@ def status():
             print('Cuenta de casa:', state['account'])
         if state.get('streaming'):
             print('Puertos extra:', state['streaming']['user'], state['streaming']['ports'])
+        if state.get('full_profile'):
+            print('Perfil completo:', state['full_profile']['user'], 'TCP IPv4 + UDP/DNS por casa')
         if state.get('mode') == 'adopted':
             print('Instalación existente adoptada sin migrar configuraciones.')
             print('Cuentas de casa:', ', '.join(item['name'] for item in state['accounts']))
@@ -903,7 +906,7 @@ def stop_managed():
         verify_adopted(state)
     active_account_guard(state)
     # Retain route/filter to fail closed for authenticated sessions, including after reboot.
-    units = [u for u in state['units'] if u not in ('frp-443-route.service', 'frp-443-extra-route.service')]
+    units = [u for u in state['units'] if u not in ('frp-443-route.service', 'frp-443-extra-route.service', 'frp-full-route.service')]
     if not units:
         print('No hay servicios propios registrados para detener; consulta la preparación parcial.')
         return
@@ -921,7 +924,8 @@ def menu():
               '3 Asignar salida a una cuenta SSH nueva\n4 Estado (solo consulta)\n'
               '5 Detener módulo administrado (sin sesiones; conservar bloqueo)\n6 Guía de instalación\n'
               '7 Adoptar FRP existente sin reiniciarlo\n8 Comprobar salidas (sin cambios)\n'
-              '9 Iniciar solo servicios detenidos\nP Habilitar puertos Plex por cuenta\n0 Volver')
+              '9 Iniciar solo servicios detenidos\nP Habilitar puertos Plex por cuenta\n'
+              'T Perfil completo TCP/UDP/DNS por casa\nR Volver del perfil completo al anterior\n0 Volver')
         choice = input('Opción > ').strip()
         if choice == '0':
             return
@@ -962,6 +966,14 @@ def menu():
                 print('Primero ejecuta --home-streaming-ports en casa. No se reinicia el puente base.')
                 if input('Escribe APLICAR para añadir solo estos puertos: ') == 'APLICAR':
                     enable_streaming(user)
+            elif choice.lower() == 't':
+                user = input('Cuenta doméstica para el perfil completo: ').strip()
+                print('Primero prepara el gateway UDP y las guardas en casa. TCP IPv6 sigue bloqueado.')
+                if input('Escribe APLICAR para habilitar todos los puertos públicos IPv4: ') == 'APLICAR':
+                    subprocess.run([sys.executable,str(Path(__file__).with_name('frp_full.py')),'--enable',user],check=True)
+            elif choice.lower() == 'r':
+                if input('Escribe VOLVER para retirar solo el perfil completo: ') == 'VOLVER':
+                    subprocess.run([sys.executable,str(Path(__file__).with_name('frp_full.py')),'--rollback'],check=True)
             else:
                 print('Opción inválida.')
         except (WizardError, RuntimeError) as error:

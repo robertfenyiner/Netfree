@@ -710,3 +710,60 @@ Referencias para reconstruir las plantillas y revisar futuras actualizaciones:
 [servidor 0.72.1](https://github.com/fatedier/frp/blob/v0.72.1/conf/frps_full_example.toml),
 [cliente 0.72.1](https://github.com/fatedier/frp/blob/v0.72.1/conf/frpc_full_example.toml),
 [redsocks](https://github.com/darkk/redsocks).
+
+
+## Perfil de todos los puertos públicos por cuenta
+
+El menú FRP incorpora `T` para activar y `R` para volver al perfil previo.
+Se aplica únicamente a una cuenta doméstica existente, en esta instalación
+`robert-casa`. `robert` mantiene salida VPS. No abre puertos entrantes públicos
+ni cambia el puerto 443, las contraseñas o el SSH administrativo.
+
+Alcance: TCP público IPv4 1–65535, UDP mediante BadVPN doméstico y DNS por casa.
+TCP IPv6 sigue bloqueado. No implica que todas las aplicaciones sean compatibles.
+Las conexiones existentes se conservan; reconectar HTTP Injector después de activar
+renueva el socket BadVPN para que UDP también use casa.
+
+Preparar primero el servidor doméstico: copiar allí `frp.py`, `frp_full.py` y
+`frp_templates.json` juntos. Copiar por SSH autenticado el ejecutable BadVPN que
+ya funciona en la VPS; comprobar su SHA256 y arquitectura antes de instalarlo.
+No copiar credenciales al repositorio. Ejecutar como root:
+
+```sh
+python3 frp_full.py --prepare-home --udp-binary /ruta/badvpn-udpgw --sha256 HASH_VERIFICADO
+```
+
+Requiere el SSH dedicado existente en localhost:22222 y resolved en 127.0.0.53.
+Instala `/opt/netfree-full-home`, el usuario sin login `netfree-udpgw` y las unidades
+`netfree-full-home-guard` y `netfree-full-home-udp`. BadVPN escucha solo en localhost:7301.
+Usa el mismo BadVPN 1.999.130 de la instalación; código/licencia original:
+https://github.com/ambrop72/badvpn . No es una actualización del componente.
+Antes de ampliar PermitOpen del SSH dedicado, instala guardas OUTPUT por UID
+contra redes privadas, loopback administrativo, Tailscale y sockets Unix.
+El listener SSH dedicado recibe SIGHUP; el SSH principal no se reinicia.
+
+Después, en la VPS:
+
+```sh
+python3 /etc/VPS-MX/protocolos/frp_full.py --enable robert-casa
+```
+
+Añade cuatro unidades `frp-full-{socks,tcp,dns,route}` y cadenas NFFULL únicamente
+para el UID elegido. Conserva puentes y reglas anteriores. Los nuevos listeners
+son locales: SOCKS 19086, TCP 19446, gateway 17301 y DNS 15353/15354.
+El adaptador DNS UDP→TCP es Python con concurrencia acotada, pues el Redsocks
+de Ubuntu instalado no incluye dnsu2t. El socket 7300 usado por el teléfono
+se redirige por UID a 17301. No hay salida UDP directa como respaldo.
+Comprueba TCP en puertos diversos, DNS y salida UDP STUN antes de registrar éxito.
+
+Reversión de la VPS:
+
+```sh
+python3 /etc/VPS-MX/protocolos/frp_full.py --rollback
+```
+
+Detiene solo el perfil completo, restaura sus metadatos previos y mantiene los
+puentes base/Plex. Reconectar el teléfono. Conserva archivos para inspección:
+una reinstalación posterior exige revisar esa preparación existente. La reversión
+de VPS no retira las guardas domésticas ni estrecha PermitOpen de casa;
+su copia anterior está en `/opt/netfree-full-home/sshd-before.conf`.
