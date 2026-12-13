@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+if [ "$1" = stop ]; then
+ iptables -w -t nat -D OUTPUT -m owner --uid-owner @TEST_UID@ -j NF443TEST || true
+ iptables -w -t nat -D OUTPUT -m owner --uid-owner @HOME_UID@ -j NF443TEST || true
+ iptables -w -t filter -D OUTPUT -m owner --uid-owner @TEST_UID@ -j NF443TEST || true
+ iptables -w -t filter -D OUTPUT -m owner --uid-owner @HOME_UID@ -j NF443TEST || true
+ ip6tables -w -D OUTPUT -m owner --uid-owner @TEST_UID@ -j NF443TEST || true
+ ip6tables -w -D OUTPUT -m owner --uid-owner @HOME_UID@ -j NF443TEST || true
+ for table in nat filter; do
+  iptables -w -t "$table" -F NF443TEST || true
+  iptables -w -t "$table" -X NF443TEST || true
+ done
+ ip6tables -w -F NF443TEST || true
+ ip6tables -w -X NF443TEST || true
+ exit 0
+fi
+[ "$1" = start ]
+[ "$(id -u robert-casa)" = @HOME_UID@ ]
+iptables -w -t filter -N NF443TEST
+iptables -w -t filter -A NF443TEST -d 127.0.0.1/32 -p tcp -m multiport --dports 19443,7300 -j ACCEPT
+iptables -w -t filter -A NF443TEST -p udp --dport 53 -j ACCEPT
+iptables -w -t filter -A NF443TEST -j REJECT
+ip6tables -w -N NF443TEST
+ip6tables -w -A NF443TEST -j REJECT
+iptables -w -t nat -N NF443TEST
+for subnet in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
+ iptables -w -t nat -A NF443TEST -d "$subnet" -j RETURN
+done
+iptables -w -t nat -A NF443TEST -p tcp -m multiport --dports 80,443 -j REDIRECT --to-ports 19443
+iptables -w -t nat -I OUTPUT 1 -m owner --uid-owner @TEST_UID@ -j NF443TEST
+iptables -w -t nat -I OUTPUT 1 -m owner --uid-owner @HOME_UID@ -j NF443TEST
+iptables -w -t filter -I OUTPUT 1 -m owner --uid-owner @TEST_UID@ -j NF443TEST
+iptables -w -t filter -I OUTPUT 1 -m owner --uid-owner @HOME_UID@ -j NF443TEST
+ip6tables -w -I OUTPUT 1 -m owner --uid-owner @TEST_UID@ -j NF443TEST
+ip6tables -w -I OUTPUT 1 -m owner --uid-owner @HOME_UID@ -j NF443TEST

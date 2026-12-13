@@ -1,0 +1,29 @@
+[Unit]
+Description=Dedicated SSH endpoint for FRP iPhone test
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/sshd -D -e -f /etc/frp-iphone-test/sshd_config
+RuntimeDirectory=frp-iphone-test-sshd
+RuntimeDirectoryMode=0755
+Restart=on-failure
+RestartSec=3
+IPAddressDeny=10.0.0.0/8
+IPAddressDeny=100.64.0.0/10
+IPAddressDeny=172.16.0.0/12
+IPAddressDeny=192.168.0.0/16
+IPAddressDeny=fc00::/7
+IPAddressDeny=fe80::/10
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

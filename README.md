@@ -59,6 +59,16 @@ python3 tools/check_shell.py
 python3 -m unittest discover -s tools -p 'test_*.py'
 ```
 
-## Prueba aislada en casa con Cloudflare
+## Salida por casa mediante FRP
 
-El perfil [Netfree Casa](deploy/README.md) usa VMess sobre WebSocket/TLS en un contenedor independiente. No ejecuta el instalador legacy sobre el host.
+La extensión probada permite conservar el SSH/TLS de la VPS en 443 y elegir salida
+por VPS (`robert`) o por casa (`robert-casa`). Consulta la [guía paso a paso](docs/frp-casa.md)
+y las [plantillas sin secretos](deploy/frp/README.md). Solo TCP IPv4 80/443 sale por
+casa; DNS y UDP mediante BadVPN conservan la salida de la VPS.
+
+No se instala automáticamente desde el menú y no requiere reinstalar Netfree.
+
+## Prueba anterior con Cloudflare (retirada)
+
+Este experimento fue retirado del servidor doméstico. Se conserva únicamente como
+referencia histórica; no es un requisito de FRP. El perfil [Netfree Casa](deploy/README.md) usa VMess sobre WebSocket/TLS en un contenedor independiente. No ejecuta el instalador legacy sobre el host.

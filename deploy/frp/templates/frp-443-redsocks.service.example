@@ -1,0 +1,22 @@
+[Unit]
+Description=FRP 443 test - private TCP to SOCKS adapter
+After=frp-443-home-socks.service
+Requires=frp-443-home-socks.service
+[Service]
+Type=simple
+DynamicUser=yes
+ExecStart=/opt/frp-443-test/runtime/usr/sbin/redsocks -c /opt/frp-443-test/redsocks.conf
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+IPAddressAllow=@VPS_PUBLIC_IPV4@/32
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

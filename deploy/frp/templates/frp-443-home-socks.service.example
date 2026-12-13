@@ -1,0 +1,22 @@
+[Unit]
+Description=FRP 443 test - verified SSH SOCKS exit at home
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=frp-deploy
+Group=frp-deploy
+ExecStart=/opt/frp-443-test/runtime/usr/bin/sshpass -f /home/frp-deploy/.local/share/frp-443-test/password.txt /usr/bin/ssh -F /home/frp-deploy/.local/share/frp-443-test/ssh.conf -N -T -D 127.0.0.1:19082 home-frp
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

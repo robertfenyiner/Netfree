@@ -1,0 +1,32 @@
+[Unit]
+Description=FRP client for isolated iPhone TLS-to-SSH test
+After=network-online.target frp-test-stunnel.service tailscaled.service
+Wants=network-online.target
+Requires=frp-test-stunnel.service
+
+[Service]
+Type=simple
+User=frp-test
+Group=frp-test
+ExecStart=/opt/frp-iphone-test/bin/frpc -c /etc/frp-iphone-test/frpc.toml
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=4096
+MemoryMax=128M
+CPUQuota=50%
+IPAddressDeny=any
+IPAddressAllow=localhost
+IPAddressAllow=@VPS_TAILSCALE_IPV4@/32
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+NoNewPrivileges=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

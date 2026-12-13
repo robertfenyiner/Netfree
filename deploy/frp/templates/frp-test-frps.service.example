@@ -1,0 +1,22 @@
+[Unit]
+Description=FRP server for isolated iPhone test
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/lib/frp-test/frps -c %h/.config/frp-test/frps.toml
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=4096
+MemoryMax=128M
+CPUQuota=50%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=default.target

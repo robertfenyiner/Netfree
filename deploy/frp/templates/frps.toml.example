@@ -1,0 +1,15 @@
+# Reconstruction for a NEW installation; never overwrite a live secret config.
+bindAddr = "@VPS_TAILSCALE_IPV4@"
+bindPort = 7000
+proxyBindAddr = "0.0.0.0"
+allowPorts = [{ single = 2443 }]
+maxPortsPerClient = 1
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "/home/frp-deploy/.config/frp-test/token"
+transport.tls.force = true
+transport.tls.certFile = "/home/frp-deploy/.config/frp-test/pki/control-server.crt"
+transport.tls.keyFile = "/home/frp-deploy/.config/frp-test/pki/control-server.key"
+transport.tls.trustedCaFile = "/home/frp-deploy/.config/frp-test/pki/control-ca.crt"
+log.to = "console"
+log.level = "warn"

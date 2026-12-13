@@ -1,0 +1,25 @@
+[Unit]
+Description=Dedicated TLS wrapper for FRP iPhone test
+After=frp-test-sshd.service
+Requires=frp-test-sshd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/stunnel4 /etc/frp-iphone-test/stunnel.conf
+Restart=on-failure
+RestartSec=3
+IPAddressDeny=any
+IPAddressAllow=localhost
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+NoNewPrivileges=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

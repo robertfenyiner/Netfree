@@ -1,0 +1,502 @@
+# Netfree: replicar la salida por casa con FRP
+
+Estado verificado el **12 de diciembre de 2026**, hora de Bogotá. Versión usada:
+**FRP 0.72.1** en ambos extremos. Esta guía documenta la prueba instalada y ofrece
+plantillas para repetirla; no es un instalador automático ni modifica el menú.
+
+## 1. Qué se consiguió
+
+El iPhone entra por el **443 que ya utilizaba Netfree**. La cuenta SSH decide la
+salida de la navegación, sin cambiar el destino del Stunnel original:
+
+| Cuenta en la VPS | Salida de TCP 80/443 | Contraseña |
+| --- | --- | --- |
+| `robert` | Internet por la VPS | La que ya tenía |
+| `robert-casa` | Internet por casa mediante FRP | La misma de `robert`, por petición del propietario |
+| `frp-casa` | Casa; cuenta de prueba conservada para no cortar su sesión | Credencial de prueba independiente |
+
+`frp-iphone` es otra cuenta: vive **en casa**, en un SSH dedicado, y la utiliza el
+enlace interno. No cambiar su contraseña al cambiar la de `robert-casa`.
+
+```mermaid
+flowchart LR
+  I[iPhone: TLS y SSH] --> T[VPS: Stunnel 443 existente]
+  T --> S[VPS: SSH 22 existente]
+  S -->|robert| V[Internet por VPS]
+  S -->|robert-casa: UID seleccionado| R[redsocks: localhost 19443]
+  R --> D[SSH SOCKS: localhost 19082]
+  D --> F[frps: 2443]
+  F --> C[frpc en casa]
+  C --> H[Stunnel 22443 y SSH 22222 en casa]
+  H --> E[Internet por casa]
+```
+
+FRP evita abrir puertos entrantes en el router doméstico. **La VPS sigue en el
+recorrido**, así que no implica menor latencia. La prueba móvil mostró navegación
+real con IP de casa, pero también latencia elevada. No garantiza que un operador
+admita un puerto o una conexión concreta.
+
+**Alcance actual:** se desvía IPv4 TCP con destino 80/443. DNS continúa resolviendo
+en la VPS; UDP mediante BadVPN también sale por la VPS. IPv6 y otros destinos TCP
+se rechazan para las cuentas de casa. No es una VPN que saque todo el tráfico por
+la IP doméstica.
+
+## 2. Inventario y requisitos
+
+| Equipo | Servicio / puerto | Exposición |
+| --- | --- | --- |
+| VPS | SSH 22, Stunnel 443 y BadVPN 7300 existentes | Los dos primeros ya estaban publicados; BadVPN solo localhost |
+| VPS | FRP control 7000 | Solo IP de Tailscale |
+| VPS | FRP datos 2443 | Público en la prueba; también lo consume el SOCKS local |
+| VPS | SOCKS 19082 y redsocks 19443 | Solo `127.0.0.1` |
+| Casa | SSH dedicado 22222 y Stunnel 22443 | Solo `127.0.0.1` |
+
+Requisitos: Linux con systemd, OpenSSH, OpenSSL, curl, Python 3, `iptables` e
+`ip6tables` en la VPS, Stunnel en casa y conectividad Tailscale entre ambos.
+Las restricciones `IPAddressDeny/Allow` requieren soporte de systemd/cgroup BPF:
+comprobarlo; no asumir que una advertencia de falta de soporte equivale a aislamiento.
+
+La prueba usa la IP Tailscale de la VPS para el control, TLS mutuo y token FRP.
+Las ACL de Tailscale deben admitir casa → VPS:7000. No publicar 7000 en Internet,
+no cambiar la ruta por defecto y no activar un exit node para esta instalación.
+
+Antes de empezar en otra máquina:
+
+```bash
+systemctl show ssh stunnel4 badvpn -p Id -p MainPID -p ActiveState
+ss -lnt
+iptables-save > /root/firewall-before-frp.rules
+ip6tables-save > /root/firewall6-before-frp.rules
+```
+
+Guardar también las conexiones y unidades previas. Son referencias de diagnóstico;
+no restaurar todo el firewall sobre un servidor con cambios concurrentes.
+Mantener una sesión administrativa abierta y verificar las claves host SSH por
+un canal fiable antes de transferir archivos. No desactivar la comprobación SSH.
+
+Las rutas siguientes reproducen los nombres de la prueba. Sustituir en las
+[plantillas](../deploy/frp/templates/) los marcadores:
+
+| Marcador | Valor que hay que obtener en la réplica |
+| --- | --- |
+| `@VPS_PUBLIC_IPV4@` | IPv4 pública propia de la VPS |
+| `@VPS_TAILSCALE_IPV4@` | IP Tailscale propia de la VPS |
+| `@TEST_UID@` | `id -u frp-casa` en esa VPS |
+| `@HOME_UID@` | `id -u robert-casa` en esa VPS |
+
+No copiar los UID de otra instalación. El UID de `robert` debe quedar fuera de
+las reglas de casa. Preparar las plantillas fuera del checkout y revisar que no
+queden marcadores `@...@` antes de copiarlas a sus destinos.
+
+## 3. Binarios y usuarios
+
+Descargar `frp_0.72.1_linux_amd64.tar.gz` desde la
+[release oficial](https://github.com/fatedier/frp/releases/tag/v0.72.1), comprobar
+su SHA256 contra el digest publicado por el distribuidor y extraerlo en un
+directorio temporal. Para ARM elegir el artefacto correspondiente. No actualizar
+solo un extremo durante la instalación.
+
+En la **VPS**, crear `frp-deploy` sin privilegios administrativos. En una máquina
+nueva, como root y después de comprobar que la cuenta no existe:
+
+```bash
+useradd --create-home --shell /bin/bash frp-deploy
+passwd --lock frp-deploy
+install -d -m 0755 -o frp-deploy -g frp-deploy /home/frp-deploy/.local/lib/frp-test
+install -d -m 0700 -o frp-deploy -g frp-deploy /home/frp-deploy/.config/frp-test/pki
+install -d -m 0700 -o frp-deploy -g frp-deploy /home/frp-deploy/.local/share/frp-443-test
+install -d -m 0700 -o frp-deploy -g frp-deploy /home/frp-deploy/.config/systemd/user
+loginctl enable-linger frp-deploy
+```
+
+Instalar el binario `frps` verificado en
+`/home/frp-deploy/.local/lib/frp-test/frps`, modo 0755. Para transferir archivos
+con esa cuenta se autorizó una clave de despliegue específica; generar una nueva
+para otra réplica y conservar la privada en el equipo de origen, sin copiarla a Git.
+
+En **casa**, comprobar primero si están instalados `openssh-server`, `stunnel4`,
+`openssl` y `curl`. Instalar solo los paquetes que falten; no purgarlos al retirar
+la prueba, porque pueden compartirlos otras aplicaciones. Después, como root:
+
+```bash
+useradd --system --no-create-home --shell /usr/sbin/nologin frp-test
+useradd --system --no-create-home --shell /usr/sbin/nologin frp-iphone
+install -d -m 0755 /opt/frp-iphone-test/bin
+install -d -m 0750 -o root -g frp-test /etc/frp-iphone-test
+install -d -m 0755 /run/sshd
+```
+
+Instalar `frpc` verificado en `/opt/frp-iphone-test/bin/frpc`, modo 0755.
+Verificar `frpc --version` y `frps --version`: ambos deben devolver 0.72.1.
+
+## 4. Credenciales y certificados nuevos
+
+Hay **tres credenciales distintas**: token FRP de control, contraseña interna de
+`frp-iphone` y contraseña del usuario final en la VPS. No reutilizar claves privadas
+de otra instalación ni una clave que haya sido expuesta en un chat.
+
+Crear los secretos en un directorio privado fuera de Git, con `umask 077`:
+
+```bash
+umask 077
+install -d -m 0700 "$HOME/netfree-frp-private"
+cd "$HOME/netfree-frp-private"
+test ! -e token && test ! -e password.txt || exit 1
+openssl rand -hex 32 > token
+openssl rand -hex 16 > password.txt
+```
+
+No imprimirlos. Transferir el mismo token por SSH verificado a los dos extremos;
+las plantillas usan `tokenSource`, así que el token no va en el TOML de Git.
+
+Se necesitan dos autoridades separadas: una para TLS mutuo de control y otra para
+el Stunnel doméstico. En el directorio privado, generar cada CA con RSA 3072:
+
+```bash
+for role in control transport; do
+  test ! -e "$role-ca.key" || exit 1
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$role-ca.key"
+  openssl req -new -x509 -sha256 -days 90 -key "$role-ca.key" \
+    -subj "/CN=Netfree FRP $role Test CA" -out "$role-ca.crt" \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+    -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+    -addext 'subjectKeyIdentifier=hash'
+done
+```
+
+Crear tres hojas con claves RSA 3072 distintas: `control-server`, `control-client`
+y `transport-server`. La hoja de servidor de control lleva SAN DNS
+`frp-control.local`; la de transporte, SAN DNS `frp-test.local`. Ejemplo completo
+para la hoja de transporte:
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out transport-server.key
+openssl req -new -sha256 -key transport-server.key \
+  -subj /CN=frp-test.local -out transport-server.csr
+cat > transport-server.ext <<'EOF'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:frp-test.local
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer
+EOF
+openssl x509 -req -sha256 -days 60 -in transport-server.csr \
+  -CA transport-ca.crt -CAkey transport-ca.key -CAcreateserial \
+  -extfile transport-server.ext -out transport-server.crt
+openssl verify -x509_strict -CAfile transport-ca.crt transport-server.crt
+```
+
+Repetir ese procedimiento para las otras dos hojas, con estos cambios:
+
+| Hoja | CA firmante | CN / SAN | Extended Key Usage |
+| --- | --- | --- | --- |
+| `control-server` | `control-ca` | `frp-control.local` / DNS del mismo nombre | `serverAuth` |
+| `control-client` | `control-ca` | `frp-home-client` / DNS del mismo nombre | `clientAuth` |
+
+Cambiar todos los nombres de archivo, SAN, CN, CA y EKU del ejemplo al generar cada
+hoja. Comprobar ambas con `openssl verify -x509_strict`. Las CA y hojas de prueba
+caducan: registrar sus fechas y renovar antes del vencimiento. No hay renovación
+automática en esta extensión.
+
+Distribución de archivos, siempre mediante SSH con host key comprobada:
+
+| Destino | Archivos |
+| --- | --- |
+| VPS: `/home/frp-deploy/.config/frp-test/pki/` | `control-server.crt`, `control-server.key`, `control-ca.crt` |
+| VPS: `/home/frp-deploy/.config/frp-test/token` | Token de control |
+| Casa: `/etc/frp-iphone-test/` | `control-client.crt`, `control-client.key`, `control-ca.crt`, `token`, `transport-server.crt`, `transport-server.key` |
+| VPS: `/home/frp-deploy/.local/share/frp-443-test/` | `transport-ca.crt` renombrado a `ca.pem`; contraseña interna como `password.txt` |
+
+Conservar las claves de las CA fuera de los directorios de servicio y del repo.
+En la VPS, propietario `frp-deploy`, secretos modo 0600 y directorios 0700.
+En casa, control-client.key y token `root:frp-test`, modo 0640 para que frpc pueda
+leerlos; transport-server.key `root:stunnel4`, modo 0640. Certificados públicos
+pueden tener modo 0644 dentro del directorio restringido.
+
+## 5. SSH y Stunnel dedicados en casa
+
+Copiar las plantillas `sshd_config.example` y `stunnel.conf.example` a
+`/etc/frp-iphone-test/sshd_config` y `stunnel.conf`. No tocar `/etc/ssh/sshd_config`.
+Crear una clave host específica para el SSH de prueba, sin sobrescribir otra:
+
+```bash
+test ! -e /etc/frp-iphone-test/ssh_host_ed25519_key || exit 1
+ssh-keygen -q -t ed25519 -N '' -f /etc/frp-iphone-test/ssh_host_ed25519_key
+```
+
+Establecer la contraseña interna con un consumidor local; `password.txt` es el
+archivo privado generado antes y no se muestra en pantalla:
+
+```bash
+set -o pipefail
+awk 'NR==1 {printf "frp-iphone:%s\n",$0;exit}' password.txt | chpasswd
+/usr/sbin/sshd -t -f /etc/frp-iphone-test/sshd_config
+```
+
+Instalar en `/etc/systemd/system/` las plantillas `frp-test-sshd.service.example`,
+`frp-test-stunnel.service.example` y `frp-test-frpc.service.example`, quitando
+`.example`. La última requiere sustituir la IP Tailscale de la VPS.
+
+La unidad SSH bloquea rangos privados y Tailscale como destinos; admite reenvío
+TCP solo a 80/443, sin shell interactiva, túneles ni reenvío remoto. Stunnel y
+frpc quedan restringidos por cgroup a localhost y al control de la VPS.
+
+## 6. FRP en ambos extremos
+
+Preparar `frps.toml.example` para la VPS y `frpc.toml.example` para casa, con sus
+IP propias. Estos TOML son reconstrucciones sin secretos basadas en el esquema
+oficial; no se exportaron los TOML privados de la instalación en uso.
+
+Destinos: VPS `~frp-deploy/.config/frp-test/frps.toml`; casa
+`/etc/frp-iphone-test/frpc.toml`. Modo 0600/0640 respectivamente, con propietarios
+que permitan leerlos a `frp-deploy` y `frp-test`. Validarlos con el binario 0.72.1:
+
+```bash
+# VPS: ejecutar como frp-deploy
+~/.local/lib/frp-test/frps verify -c ~/.config/frp-test/frps.toml
+# Casa: ejecutar con acceso a la configuración
+/opt/frp-iphone-test/bin/frpc verify -c /etc/frp-iphone-test/frpc.toml
+```
+
+El control usa TLS mutuo, un token nuevo y el nombre verificado `frp-control.local`.
+Solo se autoriza el puerto remoto 2443. No activar dashboards, vhosts 443 ni otros
+proxies en frps para esta prueba.
+
+Instalar `frp-test-frps.service.example` en
+`/home/frp-deploy/.config/systemd/user/frp-test-frps.service`. Para administrar esa
+unidad desde root sin abrir una shell del usuario:
+
+```bash
+DEPLOY_UID=$(id -u frp-deploy)
+runuser -u frp-deploy -- env XDG_RUNTIME_DIR="/run/user/$DEPLOY_UID" \
+  DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$DEPLOY_UID/bus" \
+  systemctl --user daemon-reload
+runuser -u frp-deploy -- env XDG_RUNTIME_DIR="/run/user/$DEPLOY_UID" \
+  DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$DEPLOY_UID/bus" \
+  systemctl --user enable --now frp-test-frps
+```
+
+En casa, validar las tres unidades con `systemd-analyze verify` y después:
+
+```bash
+systemctl daemon-reload
+systemctl enable --now frp-test-sshd frp-test-stunnel frp-test-frpc
+```
+
+Comprobar los listeners y el estado. El firewall de la VPS debe admitir el control
+7000 únicamente por Tailscale y el dato TCP 2443 según el alcance de la prueba.
+No vaciar las reglas existentes para abrir esos puertos.
+
+Antes de continuar, probar TLS desde la VPS con su propia CA:
+
+```bash
+openssl s_client -quiet -connect 127.0.0.1:2443 \
+  -servername frp-test.local -verify_hostname frp-test.local \
+  -verify_return_error \
+  -CAfile /home/frp-deploy/.local/share/frp-443-test/ca.pem
+```
+
+Debe verificarse el certificado y aparecer un banner SSH. Interrumpir la sonda
+cuando se haya comprobado. **Un TCP abierto no demuestra navegación**.
+
+## 7. SOCKS privado en la VPS
+
+Copiar de forma autenticada la **clave host pública** del SSH dedicado doméstico
+a `known_hosts`, con la entrada `[IP_PUBLICA_VPS]:2443`; el valor de la clave debe
+coincidir con la pública generada en casa. No confiar en un `ssh-keyscan` sin
+compararlo con esa referencia. No transferir la clave host privada.
+
+En `/home/frp-deploy/.local/share/frp-443-test/`, instalar `ssh.conf.example` como
+`ssh.conf`, sustituir la IP pública y mantener contraseña, CA y known_hosts en
+modo 0600, propietario `frp-deploy`. Este SSH verifica la CA y el nombre del
+Stunnel doméstico, además de la clave host del SSH interno.
+
+En la prueba se extrajeron `redsocks` y `sshpass` desde paquetes APT verificados
+en un directorio propio, sin instalar servicios globales:
+
+```bash
+install -d -m 0755 /opt/frp-443-test/packages /opt/frp-443-test/runtime
+cd /opt/frp-443-test/packages
+apt-get download redsocks sshpass
+for package in ./*.deb; do dpkg-deb -x "$package" /opt/frp-443-test/runtime; done
+ldd /opt/frp-443-test/runtime/usr/sbin/redsocks
+ldd /opt/frp-443-test/runtime/usr/bin/sshpass
+```
+
+No continuar si faltan bibliotecas. Esta extracción no instala dependencias
+automáticamente: resolverlas con el gestor de paquetes antes de arrancar.
+Registrar `dpkg-deb -f paquete.deb Package Version Architecture` para la réplica.
+
+Instalar `redsocks.conf.example` en `/opt/frp-443-test/redsocks.conf` y las unidades
+`frp-443-home-socks.service.example` y `frp-443-redsocks.service.example` en
+`/etc/systemd/system/`. La segunda necesita **la IPv4 pública de la propia VPS**
+en `IPAddressAllow`, además de localhost: REDIRECT conserva esa dirección como
+origen de la conexión local. Omitirla produjo un timeout durante la prueba.
+
+```bash
+/opt/frp-443-test/runtime/usr/sbin/redsocks -t -c /opt/frp-443-test/redsocks.conf
+systemd-analyze verify /etc/systemd/system/frp-443-home-socks.service \
+  /etc/systemd/system/frp-443-redsocks.service
+systemctl daemon-reload
+systemctl enable --now frp-443-home-socks frp-443-redsocks
+curl --noproxy '' --proxy socks5h://127.0.0.1:19082 --fail \
+  --max-time 20 https://api.ipify.org
+```
+
+Comparar esa IP con `curl -4 https://api.ipify.org` ejecutado directamente en casa
+y con la salida directa de la VPS. Debe coincidir con casa y diferir de la VPS.
+
+## 8. Usuarios Netfree y reglas por UID
+
+Crear `robert-casa` desde la gestión de cuentas SSH de Netfree en la VPS. Elegir
+la contraseña de `robert` si se quiere alternar cambiando solo el usuario; introducirla
+localmente, sin dejarla en argumentos de consola ni en documentación. Usar la fecha
+de vencimiento y límite deseados. En esta instalación: 2027-09-30 y 2 conexiones.
+
+El panel registra estas piezas; no son archivos para publicar:
+
+- Cuenta Linux con shell `/bin/false`, comentario `sshm,...` y expiración.
+- `/etc/VPS-MX/VPS-MXuser`: usuario, fecha y límite.
+- `/etc/VPS-MX/passw/robert-casa` y `/etc/userssh`: registros privados de credenciales;
+  permisos 0600 y acceso solo root. El código heredado guarda estas credenciales
+  localmente; no exportarlas ni incluirlas en una copia de configuración pública.
+
+Para reproducir también la cuenta de ensayo, crear `frp-casa` con shell nologin
+y contraseña independiente. Si se omite, retirar **todas** sus líneas de la
+plantilla de rutas; no sustituir su UID por el de `robert`.
+
+Copiar `route.sh.example` como `/opt/frp-443-test/route.sh`, modo 0700. Sustituir
+ambos UID por los que devuelve `id -u`; validar con `sh -n` y ShellCheck. El script
+rechaza un UID cambiado para `robert-casa`, crea las cadenas `NF443TEST` y enlaza
+solo las cuentas seleccionadas al comienzo de OUTPUT.
+
+No arrancarlo si esas cadenas ya existen: inspeccionar primero la instalación
+previa. No ejecutar `iptables -F`, `iptables-restore` global ni reemplazar OUTPUT.
+Un UID no debe reutilizarse tras borrar una cuenta sin retirar antes sus reglas.
+
+Instalar `frp-443-route.service.example` en `/etc/systemd/system/` y validar antes
+de activar. Habilitar la ruta **antes de permitir el primer acceso de la cuenta**;
+crear inicialmente la cuenta bloqueada si no se puede completar en una sola sesión.
+
+```bash
+sh -n /opt/frp-443-test/route.sh
+systemd-analyze verify /etc/systemd/system/frp-443-route.service
+systemctl daemon-reload
+systemctl enable --now frp-443-route
+iptables -t nat -L NF443TEST -n -v
+iptables -L NF443TEST -n -v
+ip6tables -L NF443TEST -n -v
+```
+
+La regla de salida se verificó con conexiones reales de OpenSSH: los sockets
+reenviados pertenecen al UID autenticado. **No se enruta por SNI ni por nombre de
+usuario leído dentro del TLS**. El SSH existente autentica y las reglas actúan
+después. No cambiar `robert`, SSH22 ni Stunnel443 para agregar la cuenta de casa.
+
+Cambiar una contraseña desde Netfree no sincroniza automáticamente la otra cuenta.
+La igualdad actual se estableció explícitamente; si se rota una, actualizar ambas
+mediante los mecanismos locales de cuentas y comprobarlas otra vez.
+
+## 9. Perfil del iPhone
+
+Duplicar el perfil de la VPS que ya funciona. Mantener modo SSL/TLS → SSH,
+servidor, 443, contraseña y ajustes TLS; cambiar únicamente `robert` por
+`robert-casa`. Clave privada desactivada cuando se autentica por contraseña.
+
+En la prueba original se conservó el SNI del perfil existente. Ese valor no es
+un selector de la salida ni sustituye un certificado válido. Para otra instalación,
+usar un nombre y certificado propios. No se emitió ningún certificado para un
+dominio de terceros ni se añadió ese dominio a FRP.
+
+El puerto directo 2443 funcionó por WiFi pero falló en los intentos móviles. Se
+observaron conexiones TCP que llegaban hasta casa y cortes durante TLS; eso no
+demuestra por sí solo un bloqueo total de puerto. La solución que sí se probó
+en 5G fue conservar la entrada 443 existente y seleccionar la salida por cuenta.
+
+## 10. Validación y diagnóstico
+
+La prueba instalada pasó estos controles antes de entregarse:
+
+1. FRP control conectado y todos los listeners con el alcance previsto.
+2. TLS doméstico verificado con CA y hostname, más clave host SSH fijada.
+3. Autenticación SSH real y petición HTTPS desde SOCKS con IP de casa.
+4. Entrada real por TLS443 con `robert-casa`, contraseña igual a `robert`, y HTTPS
+   con IP doméstica. `robert` conservó la salida de la VPS.
+5. Contraseña incorrecta rechazada y destinos privados/SSH administrativo bloqueados.
+6. Parar solo el adaptador redsocks dejó sin salida web a la cuenta de casa,
+   sin fallback directo; arrancarlo recuperó la navegación.
+7. No se reiniciaron SSH, Stunnel ni BadVPN originales y se conservaron sesiones.
+8. El propietario confirmó navegación desde el iPhone en 5G.
+
+Para una réplica, hacer una autenticación real con cada usuario; un `runuser curl`
+solo comprueba la ruta local, no valida contraseña ni configuración de HTTP Injector.
+Puede usarse un cliente SSH `-N -D 127.0.0.1:PUERTO_LIBRE` con el transporte TLS
+de la prueba y host key fijada, seguido de curl a ese SOCKS. Cerrar cada cliente
+temporal al terminar. No registrar ni publicar las credenciales de esas pruebas.
+
+```bash
+# VPS
+systemctl is-active frp-443-home-socks frp-443-redsocks frp-443-route
+ss -lnt
+iptables -t nat -L NF443TEST -n -v
+# Casa
+systemctl is-active frp-test-sshd frp-test-stunnel frp-test-frpc
+```
+
+Revisar localmente los diarios de esas unidades, evitando copiar perfiles,
+credenciales o datos de navegación. Errores encontrados durante el montaje:
+
+| Síntoma | Causa comprobada / acción |
+| --- | --- |
+| `no suitable signature algorithm` | El certificado TLS Ed25519 no era compatible con la oferta del cliente; se reemitieron CA/hoja RSA 3072/SHA256 |
+| Validación X509 estricta fallida | Faltaba KeyUsage de CA; añadir extensiones críticas y verificar con `-x509_strict` |
+| Certificado no coincide con SNI | El certificado doméstico es para `frp-test.local`; el cliente interno verifica ese nombre con su CA |
+| TCP llega pero no hay autenticación SSH | Fallo previo en TLS; revisar firmas, certificados y red antes de cambiar contraseñas |
+| REDIRECT cuenta paquetes pero web expira | Comprobar cgroup de redsocks: necesita permitir la IP propia de la VPS como origen |
+| Cliente dice Connected sin navegar | Comprobar HTTPS e IP de salida; Connected no prueba DNS, rutas ni autenticación completa |
+
+## 11. Reversión sin tocar la conexión original
+
+En la instalación actual existe `/opt/frp-443-test/disable-test.sh`. No ejecutarlo
+durante una simple revisión: retira la extensión 443. Bloquear una contraseña no
+termina sesiones ya abiertas; cerrar primero **solo** las sesiones de `robert-casa`
+y `frp-casa` si se requiere retirada completa, verificando sus UID. Nunca matar
+los procesos de `robert`, root o el SSH administrativo.
+
+La secuencia manual de retirada de la extensión es:
+
+1. Bloquear las dos cuentas de casa y cerrar sus sesiones dedicadas.
+2. `systemctl disable --now frp-443-route` para retirar solo sus enlaces/cadenas.
+3. `systemctl disable --now frp-443-redsocks frp-443-home-socks`.
+4. Retirar únicamente las tres unidades añadidas y hacer `daemon-reload`.
+5. Comprobar `robert` y la navegación original. No reiniciar SSH/Stunnel443/BadVPN.
+
+Para retirar también FRP: parar y deshabilitar `frp-test-frpc`, `frp-test-stunnel`
+y `frp-test-sshd` en casa; parar/deshabilitar la unidad de usuario `frp-test-frps`
+en la VPS mediante el bus de `frp-deploy`. Retirar solo sus archivos y permisos de
+firewall específicos, y revocar la clave de despliegue por coincidencia exacta.
+No borrar todo `authorized_keys`, claves administrativas, túneles de otras apps,
+ni desinstalar paquetes compartidos. Retirar las cuentas Netfree desde su gestión
+para limpiar también sus registros privados, sin imprimirlos.
+
+La retirada de toda la instalación no se ejecutó: se documentó y se revisó la
+sintaxis de las herramientas de reversión. Las pruebas de caída del adaptador sí
+se hicieron de forma controlada.
+
+## 12. Qué se guarda en Git
+
+Esta guía y las plantillas no contienen claves, tokens, contraseñas ni perfiles
+del teléfono. No subir los directorios reales `/etc/frp-iphone-test`,
+`~/.config/frp-test`, `~/.local/share/frp-443-test`, la PKI privada, bases de cuentas,
+paquetes privados ni archivos de estado. Los scripts temporales de la sesión no
+son un instalador mantenido del proyecto.
+
+El experimento previo con Cloudflare fue retirado y es independiente. No ejecutarlo
+para instalar esta solución. La configuración nueva no necesita Cloudflare ni DDNS.
+
+Referencias para reconstruir las plantillas y revisar futuras actualizaciones:
+[FRP](https://github.com/fatedier/frp),
+[servidor 0.72.1](https://github.com/fatedier/frp/blob/v0.72.1/conf/frps_full_example.toml),
+[cliente 0.72.1](https://github.com/fatedier/frp/blob/v0.72.1/conf/frpc_full_example.toml),
+[redsocks](https://github.com/darkk/redsocks).

@@ -1,0 +1,11 @@
+[Unit]
+Description=FRP 443 test routing home accounts selected in route.sh
+After=network-online.target frp-443-redsocks.service
+Wants=frp-443-redsocks.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/frp-443-test/route.sh start
+ExecStop=/opt/frp-443-test/route.sh stop
+[Install]
+WantedBy=multi-user.target

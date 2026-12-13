@@ -1,0 +1,15 @@
+Host home-frp
+ HostName @VPS_PUBLIC_IPV4@
+ Port 2443
+ User frp-iphone
+ UserKnownHostsFile /home/frp-deploy/.local/share/frp-443-test/known_hosts
+ StrictHostKeyChecking yes
+ PubkeyAuthentication no
+ PreferredAuthentications password
+ NumberOfPasswordPrompts 1
+ ExitOnForwardFailure yes
+ ConnectTimeout 10
+ ServerAliveInterval 20
+ ServerAliveCountMax 3
+ LogLevel ERROR
+ ProxyCommand /usr/bin/openssl s_client -quiet -connect 127.0.0.1:2443 -servername frp-test.local -verify_hostname frp-test.local -verify_return_error -CAfile /home/frp-deploy/.local/share/frp-443-test/ca.pem
