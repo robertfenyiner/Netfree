@@ -64,7 +64,9 @@ python3 -m unittest discover -s tools -p 'test_*.py'
 La extensión probada permite conservar el SSH/TLS de la VPS en 443 y elegir salida
 por VPS (`robert`) o por casa (`robert-casa`). Consulta la [guía paso a paso](docs/frp-casa.md)
 y las [plantillas sin secretos](deploy/frp/README.md). Solo TCP IPv4 80/443 sale por
-casa; DNS y UDP mediante BadVPN conservan la salida de la VPS.
+casa por defecto; DNS y UDP mediante BadVPN conservan la salida de la VPS.
+El perfil opcional de puertos Plex añade TCP 8443, 8548 y 32400 a una cuenta
+doméstica seleccionada mediante un puente paralelo, sin reiniciar el de 80/443.
 
 En **Protocolos y herramientas → F · FRP / salida por casa** hay un asistente para
 preparar una VPS nueva, importar el paquete en casa, asignar una cuenta y consultar

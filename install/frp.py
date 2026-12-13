@@ -13,6 +13,7 @@ import platform
 import pwd
 import re
 import secrets
+import signal
 import shlex
 import shutil
 import socket
@@ -34,6 +35,8 @@ SYSTEMD = Path('/etc/systemd/system')
 SERVER = 'netfree-frp-server.service'
 HOME_UNITS = ['frp-test-sshd.service', 'frp-test-stunnel.service', 'frp-test-frpc.service']
 BRIDGE_UNITS = ['frp-443-home-socks.service', 'frp-443-redsocks.service', 'frp-443-route.service']
+STREAM_PORTS = (8443, 8548, 32400)
+STREAM_UNITS = ['frp-443-extra-socks.service', 'frp-443-extra-redsocks.service', 'frp-443-extra-route.service']
 GUIDE = 'https://github.com/robertfenyiner/Netfree/blob/main/docs/frp-casa.md'
 BUNDLE_FILES = {'metadata.json', 'token', 'password.txt', 'control-ca.crt',
                 'control-client.crt', 'control-client.key', 'transport-ca.crt',
@@ -694,12 +697,189 @@ def add_adopted_account(user):
     print('Cuenta añadida a la salida de casa sin reiniciar ni sustituir las rutas anteriores.')
 
 
+def allow_home_streaming():
+    """Reload only the dedicated listener; existing SSH children keep their sessions."""
+    config = HOME / 'sshd_config'
+    if os.geteuid() != 0 or config.is_symlink() or not config.is_file():
+        raise WizardError('Se requiere root y la configuración SSH dedicada de casa.')
+    old = config.read_text()
+    for expected in ['Port 22222', 'ListenAddress 127.0.0.1', 'AllowUsers frp-iphone']:
+        if expected not in old.splitlines():
+            raise WizardError('El SSH dedicado no coincide; no se modifica otro SSH.')
+    matches = re.findall(r'^PermitOpen (.+)$', old, re.M)
+    if len(matches) != 1 or not set(matches[0].split()).issubset({'*:80', '*:443', *['*:'+str(p) for p in STREAM_PORTS]}):
+        raise WizardError('PermitOpen no reconocido; requiere revisión manual.')
+    new = re.sub(r'^PermitOpen .+$', 'PermitOpen *:80 *:443 ' + ' '.join('*:'+str(p) for p in STREAM_PORTS), old, flags=re.M)
+    if new == old:
+        print('El SSH dedicado ya permite estos puertos; no se recargó.')
+        return
+    pid = int(command(['systemctl', 'show', 'frp-test-sshd.service', '-p', 'MainPID', '--value']).strip())
+    if pid < 2 or command(['systemctl', 'is-active', 'frp-test-sshd.service']).strip() != b'active':
+        raise WizardError('El listener dedicado no está activo.')
+    with tempfile.NamedTemporaryFile() as stage:
+        stage.write(new.encode());stage.flush()
+        command(['/usr/sbin/sshd', '-t', '-f', stage.name])
+    backup = HOME / 'streaming-backups' / ('sshd-' + secrets.token_hex(6) + '.conf')
+    backup.parent.mkdir(mode=0o700, exist_ok=True)
+    write(backup, old)
+    try:
+        write(config, new)
+        os.kill(pid, signal.SIGHUP)
+        wait_active(['frp-test-sshd.service'])
+        if int(command(['systemctl', 'show', 'frp-test-sshd.service', '-p', 'MainPID', '--value']).strip()) != pid:
+            raise WizardError('El PID del listener cambió; se requiere revisión.')
+    except BaseException:
+        write(config, old)
+        os.kill(pid, signal.SIGHUP)
+        raise
+    print('PermitOpen doméstico ampliado a TCP 8443, 8548 y 32400; se conservan 80/443.')
+    print('Recargado solo el listener dedicado; SSH administrativo y sesiones anteriores intactos.')
+
+
+def stream_rules(uid):
+    if uid < 1000:
+        raise WizardError('No se asignan puertos extra a una cuenta de sistema.')
+    ports = ','.join(str(p) for p in STREAM_PORTS)
+    nat = ['iptables', '-w', '-t', 'nat', '-A', 'NF443TEST', '-m', 'owner', '--uid-owner', str(uid),
+           '-p', 'tcp', '-m', 'multiport', '--dports', ports, '-j', 'REDIRECT', '--to-ports', '19445']
+    accept = ['iptables', '-w', '-I', 'NF443TEST', '1', '-m', 'owner', '--uid-owner', str(uid),
+              '-d', '127.0.0.1/32', '-p', 'tcp', '--dport', '19445', '-j', 'ACCEPT']
+    return nat, accept
+
+
+def stream_script(user, uid):
+    route_for(user, uid)
+    nat, accept = stream_rules(uid)
+    # NAT is appended after the existing private-network RETURNs; never insert ahead.
+    deletes = [nat[:4]+['-D']+nat[5:], accept[:2]+['-D', 'NF443TEST']+accept[5:]]
+    lines = ['#!/bin/sh', 'set -eu', 'if [ "$1" = stop ]; then']
+    lines += [' '+shlex.join(args)+' || true' for args in deletes]
+    lines += [' exit 0', 'fi', '[ "$1" = start ]', '[ "$(id -u '+user+')" = '+str(uid)+' ]']
+    for args in [accept, nat]:
+        if args is nat:
+            check = args[:4]+['-C']+args[5:]
+        else:
+            check = args[:2]+['-C', 'NF443TEST']+args[5:]
+        lines.append(shlex.join(check)+' || '+shlex.join(args))
+    return '\n'.join(lines)+'\n'
+
+
+def probe_socks_port(port, endpoint='portquiz.net', socks_port=19085):
+    """A public outbound-port test; never touches Plex credentials or LAN targets."""
+    with socket.create_connection(('127.0.0.1', socks_port), timeout=6) as stream:
+        stream.settimeout(12);stream.sendall(b'\x05\x01\x00')
+        if stream.recv(2) != b'\x05\x00':
+            raise WizardError('El nuevo SOCKS no está listo.')
+        name = endpoint.encode('ascii')
+        stream.sendall(b'\x05\x01\x00\x03'+bytes([len(name)])+name+port.to_bytes(2, 'big'))
+        data = b''
+        while len(data) < 2:
+            part = stream.recv(2-len(data))
+            if not part:
+                break
+            data += part
+        if data != b'\x05\x00':
+            raise WizardError('No se pudo verificar un puerto extra por el SSH nuevo.')
+
+
+def enable_streaming(user):
+    state = load_state();verify_routed(state)
+    identity = pwd.getpwnam(user);uid = identity.pw_uid
+    if user in ('root', 'robert') or {'name': user, 'uid': uid} not in state['accounts'] or uid < 1000:
+        raise WizardError('Selecciona una cuenta doméstica existente; robert conserva salida VPS.')
+    if state.get('streaming'):
+        if state['streaming']['user'] != user or state['streaming']['uid'] != uid:
+            raise WizardError('El puente extra está asignado a otra cuenta; no se sustituye.')
+        print('Los puertos extra ya están asignados a esta cuenta; no se cambió nada.')
+        return
+    if any((SYSTEMD/name).exists() for name in STREAM_UNITS):
+        raise WizardError('Hay una preparación extra previa; no se sobrescribe.')
+    available([('127.0.0.1', 19085), ('127.0.0.1', 19445)])
+    for binary in ['runtime/usr/bin/sshpass', 'runtime/usr/sbin/redsocks']:
+        if not (BRIDGE/binary).is_file():
+            raise WizardError('Faltan dependencias del puente base.')
+    # Derive the local public source used by REDIRECT; no credential config is read.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+        route.connect(('1.1.1.1', 53));public_ip = route.getsockname()[0]
+    if not ipaddress.IPv4Address(public_ip).is_global:
+        raise WizardError('No se detectó una IPv4 pública local para el aislamiento del adaptador.')
+    catalog = templates()
+    socks = catalog['frp-443-home-socks.service.example'].replace('19082', '19085').replace('FRP 443 test', 'FRP selected extra ports')
+    redsocks = catalog['frp-443-redsocks.service.example'].replace('@VPS_PUBLIC_IPV4@', public_ip).replace('frp-443-home-socks.service', STREAM_UNITS[0]).replace('redsocks.conf', 'redsocks-extra.conf')
+    settings = catalog['redsocks.conf.example'].replace('19443', '19445').replace('19082', '19085')
+    script = stream_script(user, uid)
+    with tempfile.NamedTemporaryFile() as stage:
+        stage.write(script.encode());stage.flush();command(['sh', '-n', stage.name])
+    route_unit = '''[Unit]
+Description=FRP extra outbound TCP ports for selected home UID
+After=frp-443-route.service frp-443-extra-redsocks.service
+Requires=frp-443-route.service frp-443-extra-redsocks.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/frp-443-test/extra-route.sh start
+ExecStop=/opt/frp-443-test/extra-route.sh stop
+[Install]
+WantedBy=multi-user.target
+'''
+    try:
+        write(BRIDGE/'redsocks-extra.conf', settings, 0o644)
+        write(BRIDGE/'extra-route.sh', script, 0o700)
+        for name, text in zip(STREAM_UNITS, [socks, redsocks, route_unit]):
+            unit(name, text)
+        verify_units(STREAM_UNITS)
+        command([BRIDGE/'runtime/usr/sbin/redsocks', '-t', '-c', BRIDGE/'redsocks-extra.conf'])
+        command(['systemctl', 'daemon-reload'])
+        command(['systemctl', 'start', *STREAM_UNITS[:2]])
+        wait_active(STREAM_UNITS[:2])
+        for attempt in range(30):
+            try:
+                with socket.create_connection(('127.0.0.1', 19085), timeout=.3) as check:
+                    check.sendall(b'\x05\x01\x00')
+                    if check.recv(2)==b'\x05\x00':
+                        break
+            except OSError:
+                time.sleep(.25)
+        else:
+            raise WizardError('El SOCKS extra no está listo; no se activan rutas.')
+        # Test PermitOpen on the NEW authenticated session before exposing the new UID path.
+        for port in STREAM_PORTS:
+            probe_socks_port(port)
+        exits = []
+        for number in [19082, 19085]:
+            exits.append(command(['curl', '--noproxy', '', '--proxy', 'socks5h://127.0.0.1:'+str(number), '--fail', '--silent', '--max-time', '18', 'https://api.ipify.org']).strip())
+        if exits[0] != exits[1]:
+            raise WizardError('Los puentes base y extra no comparten la salida doméstica.')
+        command(['systemctl', 'start', STREAM_UNITS[2]])
+        for port in STREAM_PORTS:
+            response = command(['runuser', '-u', user, '--', 'curl', '--noproxy', '*', '-4', '--fail', '--silent', '--output', '/dev/null', '--write-out', '%{http_code}', '--max-time', '18', 'http://portquiz.net:'+str(port)+'/']).strip()
+            if response != b'200':
+                raise WizardError('La prueba por UID no confirmó el puerto extra; se revierte esa rama.')
+        command(['systemctl', 'enable', *STREAM_UNITS])
+        state['streaming'] = {'user': user, 'uid': uid, 'ports': list(STREAM_PORTS), 'socks': 19085, 'redirect': 19445}
+        state['units'] = list(dict.fromkeys([*state['units'], *STREAM_UNITS]))
+        save_state(state)
+    except BaseException:
+        # Remove only the extra branch. Never stop the base SOCKS, SSH or Stunnel.
+        subprocess.run(['systemctl', 'disable', '--now', *reversed(STREAM_UNITS)], capture_output=True)
+        if (BRIDGE/'extra-route.sh').exists():
+            subprocess.run(['sh', str(BRIDGE/'extra-route.sh'), 'stop'], capture_output=True)
+        for name in STREAM_UNITS:
+            (SYSTEMD/name).unlink(missing_ok=True)
+        command(['systemctl', 'daemon-reload'])
+        raise
+    print('TCP 8443, 8548 y 32400 habilitados solo para', user)
+    print('80/443, robert, redes privadas y conexiones anteriores no se modificaron.')
+
+
 def status():
     if (STATE / 'state.json').exists():
         state = load_state()
         print('FRP administrado:', state['role'], '|', state['phase'])
         if state.get('account'):
             print('Cuenta de casa:', state['account'])
+        if state.get('streaming'):
+            print('Puertos extra:', state['streaming']['user'], state['streaming']['ports'])
         if state.get('mode') == 'adopted':
             print('Instalación existente adoptada sin migrar configuraciones.')
             print('Cuentas de casa:', ', '.join(item['name'] for item in state['accounts']))
@@ -723,7 +903,7 @@ def stop_managed():
         verify_adopted(state)
     active_account_guard(state)
     # Retain route/filter to fail closed for authenticated sessions, including after reboot.
-    units = [u for u in state['units'] if u != 'frp-443-route.service']
+    units = [u for u in state['units'] if u not in ('frp-443-route.service', 'frp-443-extra-route.service')]
     if not units:
         print('No hay servicios propios registrados para detener; consulta la preparación parcial.')
         return
@@ -741,7 +921,7 @@ def menu():
               '3 Asignar salida a una cuenta SSH nueva\n4 Estado (solo consulta)\n'
               '5 Detener módulo administrado (sin sesiones; conservar bloqueo)\n6 Guía de instalación\n'
               '7 Adoptar FRP existente sin reiniciarlo\n8 Comprobar salidas (sin cambios)\n'
-              '9 Iniciar solo servicios detenidos\n0 Volver')
+              '9 Iniciar solo servicios detenidos\nP Habilitar puertos Plex por cuenta\n0 Volver')
         choice = input('Opción > ').strip()
         if choice == '0':
             return
@@ -777,6 +957,11 @@ def menu():
             elif choice == '9':
                 if input('Iniciar únicamente servicios dedicados inactivos. Escribe INICIAR: ') == 'INICIAR':
                     start_managed()
+            elif choice.lower() == 'p':
+                user = input('Cuenta de casa para TCP 8443, 8548 y 32400: ').strip()
+                print('Primero ejecuta --home-streaming-ports en casa. No se reinicia el puente base.')
+                if input('Escribe APLICAR para añadir solo estos puertos: ') == 'APLICAR':
+                    enable_streaming(user)
             else:
                 print('Opción inválida.')
         except (WizardError, RuntimeError) as error:
@@ -797,6 +982,8 @@ def main():
     parser.add_argument('--candidate', metavar='USUARIO', help='Validar el nombre de una cuenta doméstica antes de crearla')
     parser.add_argument('--assign-home', metavar='USUARIO', help='Asignar salida doméstica a una cuenta Netfree nueva')
     parser.add_argument('--ensure-vps-user', metavar='USUARIO', help='Rechazar UID con ruta de casa; nunca modifica reglas')
+    parser.add_argument('--home-streaming-ports', action='store_true', help='Recargar únicamente PermitOpen del SSH doméstico dedicado')
+    parser.add_argument('--enable-streaming', metavar='USUARIO', help='Añadir TCP 8443/8548/32400 mediante un puente paralelo por UID')
     args = parser.parse_args()
     if args.status:
         status()
@@ -812,6 +999,10 @@ def main():
         add_adopted_account(args.assign_home)
     elif args.ensure_vps_user:
         ensure_vps_user(args.ensure_vps_user)
+    elif args.home_streaming_ports:
+        allow_home_streaming()
+    elif args.enable_streaming:
+        enable_streaming(args.enable_streaming)
     else:
         menu()
 

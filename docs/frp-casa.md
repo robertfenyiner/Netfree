@@ -167,7 +167,8 @@ recorrido**, así que no implica menor latencia. La prueba móvil mostró navega
 real con IP de casa, pero también latencia elevada. No garantiza que un operador
 admita un puerto o una conexión concreta.
 
-**Alcance actual:** se desvía IPv4 TCP con destino 80/443. DNS continúa resolviendo
+**Alcance base:** se desvía IPv4 TCP con destino 80/443. `robert-casa` tiene
+además TCP 8443, 8548 y 32400 mediante el perfil por cuenta descrito más abajo. DNS continúa resolviendo
 en la VPS; UDP mediante BadVPN también sale por la VPS. IPv6 y otros destinos TCP
 se rechazan para las cuentas de casa. No es una VPN que saque todo el tráfico por
 la IP doméstica.
@@ -544,6 +545,84 @@ El puerto directo 2443 funcionó por WiFi pero falló en los intentos móviles. 
 observaron conexiones TCP que llegaban hasta casa y cortes durante TLS; eso no
 demuestra por sí solo un bloqueo total de puerto. La solución que sí se probó
 en 5G fue conservar la entrada 443 existente y seleccionar la salida por cuenta.
+
+## Puertos adicionales de Plex por cuenta
+
+En la prueba móvil se observaron rechazos TCP a **32400, 8443 y 8548** mientras
+Plex intentaba conectar. HBO Max y Prime Video ya reproducían por `robert-casa`;
+no se aplicó una corrección específica a esas apps ni una optimización de velocidad.
+Después de permitir los tres puertos, el propietario confirmó **Plex reproduce**.
+
+La configuración aplicada conserva 80/443 por el puente original. Solo el UID de
+`robert-casa` añade los tres destinos TCP públicos; `robert` y `frp-casa` no reciben
+esa ampliación. Las cuentas nuevas de casa tampoco la heredan automáticamente.
+No se abrieron listeners públicos en esos puertos ni puertos en el router doméstico.
+Se mantienen los bloqueos de redes privadas/Tailscale, IPv6 y otros puertos; DNS y
+UDP mediante BadVPN siguen con su salida anterior.
+
+### Aplicarlo en otra instalación preparada
+
+1. Actualizar `frp.py` en ambos extremos sin ejecutar el instalador principal.
+2. En **casa**, como root, ejecutar el módulo con `--home-streaming-ports`.
+   Solo acepta el SSH dedicado en localhost:22222 y su usuario `frp-iphone`;
+   valida el archivo con `sshd -t`, guarda una copia y añade a PermitOpen
+   `*:8443 *:8548 *:32400`, conservando `*:80 *:443`. Envía SIGHUP únicamente al
+   listener `frp-test-sshd`, no al SSH administrativo. Las sesiones autenticadas
+   anteriores continúan con su proceso y sus permisos originales.
+3. En la **VPS**, ir a **F · FRP → P · Habilitar puertos Plex por cuenta** y elegir
+   el usuario doméstico ya administrado. Equivalente CLI:
+   `python3 frp.py --enable-streaming NOMBRE`. La opción no admite `robert` ni una
+   cuenta fuera de las rutas domésticas, y no sustituye una ampliación asignada a otra cuenta.
+4. El módulo inicia un **nuevo** SSH SOCKS en localhost:19085 y redsocks en
+   localhost:19445. La sesión SSH nueva recoge el PermitOpen ampliado; no se
+   reinicia la sesión que sostiene el SOCKS original 19082. Stunnel443 y el puente
+   base 19082/19443 permanecen como estaban.
+5. Se prueba cada puerto con el servicio público de salida `portquiz.net`, se
+   compara la IP de ambos puentes y se comprueba HTTP por el UID elegido. Solo
+   entonces se da por terminada la configuración y se habilita su persistencia.
+   Un fallo retira únicamente esta rama extra y sus reglas; no para el puente base.
+6. Probar Plex desde el iPhone. En esta instalación no hizo falta desconectar
+   HTTP Injector; el propietario confirmó reproducción después de reabrir Plex.
+
+El módulo no cambia contraseñas, tokens, certificados ni reglas de otras cuentas.
+El equipo de casa se sigue administrando localmente o por su acceso administrativo
+existente: la opción de la VPS no instala acceso remoto nuevo para configurarlo.
+
+### Archivos y servicios añadidos
+
+| Ruta / unidad en VPS | Función |
+| --- | --- |
+| `frp-443-extra-socks.service` | Nueva sesión SSH autenticada a casa, SOCKS 19085 |
+| `frp-443-extra-redsocks.service` | Adaptador 19445 hacia ese SOCKS, cgroup aislado |
+| `frp-443-extra-route.service` | Dos reglas específicas del UID y persistencia |
+| `/opt/frp-443-test/redsocks-extra.conf` | Configuración del adaptador paralelo |
+| `/opt/frp-443-test/extra-route.sh` | Añadir/retirar únicamente esas dos reglas |
+| `/etc/netfree/frp-manager/state.json` | Cuenta/UID/puertos/unidades; sin credenciales |
+
+NAT añade la regla de puertos extra **después** de los RETURN de redes privadas
+de `NF443TEST`, con `--uid-owner` y únicamente los tres puertos. El filtro acepta
+localhost:19445 solo para ese mismo UID. No se reemplaza `route.sh` ni se vacían
+cadenas. El script extra comprueba el UID al arrancar y usa comprobación `-C` para
+evitar reglas duplicadas.
+
+La opción Estado muestra el perfil y las nuevas unidades. Iniciar solo servicios
+detenidos respeta los activos. Detener sigue protegido por sesiones/procesos de las
+cuentas domésticas; el filtro base impide fallback directo si la rama extra cae.
+
+### Retirar solo la ampliación
+
+Guardar una copia privada del estado. Detener y deshabilitar **solo**
+`frp-443-extra-route`, `frp-443-extra-redsocks` y `frp-443-extra-socks` en ese orden.
+La primera unidad retira sus reglas exactas sin vaciar las cadenas. Esto corta
+únicamente los flujos de los puertos extra; el puente 80/443 no se reinicia.
+Retirar esas tres unidades del registro `units` y el campo `streaming` del estado,
+manteniéndolo root:root 0600. No retirar las cuentas ni el registro de rutas base.
+
+Si también se decide reducir PermitOpen en casa, restaurar la copia guardada en
+`/etc/frp-iphone-test/streaming-backups/`, validar con `sshd -t` y recargar solo el
+listener dedicado. No restaurar un archivo sin revisar cambios posteriores.
+La retirada completa no se ejecutó durante la prueba; sí se validaron reglas y
+procedimientos de fallo aislados.
 
 ## 10. Validación y diagnóstico
 
