@@ -69,7 +69,8 @@ casa; DNS y UDP mediante BadVPN conservan la salida de la VPS.
 En **Protocolos y herramientas → F · FRP / salida por casa** hay un asistente para
 preparar una VPS nueva, importar el paquete en casa, asignar una cuenta y consultar
 el estado. No requiere reinstalar Netfree. Las instalaciones anteriores se detectan
-en modo consulta y nunca se sobrescriben automáticamente.
+en modo consulta; la opción **7 · Adoptar** permite registrarlas sin reinicios ni
+cambios de rutas o credenciales. No se sobrescriben automáticamente.
 
 ## Prueba anterior con Cloudflare (retirada)
 

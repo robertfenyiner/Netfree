@@ -13,6 +13,7 @@ import platform
 import pwd
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -29,6 +30,7 @@ DEPLOY = Path('/home/frp-deploy')
 PRIVATE = DEPLOY / '.local/share/frp-443-test'
 CONFIG = DEPLOY / '.config/frp-test'
 BIN = DEPLOY / '.local/lib/frp-test/frps'
+SYSTEMD = Path('/etc/systemd/system')
 SERVER = 'netfree-frp-server.service'
 HOME_UNITS = ['frp-test-sshd.service', 'frp-test-stunnel.service', 'frp-test-frpc.service']
 BRIDGE_UNITS = ['frp-443-home-socks.service', 'frp-443-redsocks.service', 'frp-443-route.service']
@@ -381,6 +383,8 @@ def route_for(user, uid):
 
 def configure_account(user, host_file):
     state = load_state()
+    if state.get('mode') == 'adopted':
+        return add_adopted_account(user)
     if state['role'] != 'vps' or state['phase'] != 'prepared' or state.get('account'):
         raise WizardError('Esta operación requiere una VPS preparada sin cuenta asignada.')
     identity = pwd.getpwnam(user)
@@ -452,12 +456,212 @@ def configure_account(user, host_file):
     print('Solo TCP IPv4 80/443. DNS y BadVPN UDP mantienen la salida de la VPS.')
 
 
+def user_service(args):
+    identity = pwd.getpwnam('frp-deploy')
+    return ['runuser', '-u', 'frp-deploy', '--', 'env',
+            'XDG_RUNTIME_DIR=/run/user/' + str(identity.pw_uid),
+            'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/' + str(identity.pw_uid) + '/bus',
+            'systemctl', '--user', *args, 'frp-test-frps.service']
+
+
+def route_accounts():
+    selections = []
+    for args in [['iptables', '-t', 'nat', '-S', 'OUTPUT'], ['iptables', '-S', 'OUTPUT'], ['ip6tables', '-S', 'OUTPUT']]:
+        selected = set()
+        for line in command(args).decode().splitlines():
+            if '-j NF443TEST' not in line:
+                continue
+            match = re.fullmatch(r'-A OUTPUT -m owner --uid-owner (\d+) -j NF443TEST', line)
+            if not match:
+                raise WizardError('Hay reglas FRP no reconocidas; no se adopta automáticamente.')
+            selected.add(int(match.group(1)))
+        selections.append(selected)
+    if not selections[0] or any(s != selections[0] for s in selections):
+        raise WizardError('Las selecciones UID de IPv4/IPv6 no coinciden; no se cambia la red.')
+    result = []
+    for uid in sorted(selections[0]):
+        identity = pwd.getpwuid(uid)
+        if uid == 0 or identity.pw_name in ('root', 'robert') or identity.pw_shell not in ('/bin/false', '/usr/sbin/nologin'):
+            raise WizardError('Las reglas incluyen una cuenta protegida o administrativa.')
+        result.append({'name': identity.pw_name, 'uid': uid})
+    return result
+
+
+def adoption_fingerprint():
+    path = BRIDGE / 'route.sh'
+    if path.is_symlink() or not path.is_file() or path.stat().st_uid != 0 or path.stat().st_mode & 0o022:
+        raise WizardError('El script de rutas no tiene propietario/permisos seguros.')
+    command(['sh', '-n', path])
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def verify_adopted(state):
+    if state.get('mode') != 'adopted' or state.get('role') != 'vps':
+        raise WizardError('Esta operación requiere una VPS adoptada.')
+    if state['route_hash'] != adoption_fingerprint() or state['accounts'] != route_accounts():
+        raise WizardError('La configuración cambió fuera del asistente; revisa el estado antes de modificarla.')
+
+
+def adopt_existing():
+    if os.geteuid() != 0:
+        raise WizardError('La adopción requiere root.')
+    if (STATE / 'state.json').exists():
+        state = load_state()
+        verify_adopted(state)
+        print('La instalación existente ya está adoptada; no se modificó.')
+        return
+    if STATE.exists():
+        raise WizardError('Hay una preparación parcial; no se sobrescribe.')
+    if not BRIDGE.is_dir() or not CONFIG.is_dir():
+        raise WizardError('No se reconoce el puente VPS existente. La adopción doméstica no es remota.')
+    for name in BRIDGE_UNITS:
+        if not (SYSTEMD / name).is_file():
+            raise WizardError('Falta una unidad del puente existente.')
+        if command(['systemctl', 'is-active', name]).strip() != b'active':
+            raise WizardError('El puente debe estar activo y verificado antes de adoptarlo.')
+    if command(user_service(['is-active'])).strip() != b'active':
+        raise WizardError('El frps existente no está activo en su unidad de usuario.')
+    accounts = route_accounts()
+    fingerprint = adoption_fingerprint()
+    state = {'role': 'vps', 'phase': 'ready', 'mode': 'adopted', 'version': VERSION,
+             'units': list(BRIDGE_UNITS), 'accounts': accounts, 'route_hash': fingerprint,
+             'server_scope': 'user', 'server_unit': 'frp-test-frps.service',
+             'server_user': 'frp-deploy'}
+    if accounts != route_accounts() or fingerprint != adoption_fingerprint():
+        raise WizardError('La instalación cambió durante la comprobación; no se adopta.')
+    save_state(state)
+    print('FRP existente adoptado sin reinicios, recargas ni cambios en rutas o credenciales.')
+    print('Cuentas domésticas:', ', '.join(item['name'] for item in accounts))
+
+
+def active_account_guard(state):
+    accounts = state.get('accounts', [])
+    if not accounts and state.get('account'):
+        accounts = [{'name': state['account'], 'uid': state['uid']}]
+    for item in accounts:
+        if pwd.getpwnam(item['name']).pw_uid != item['uid']:
+            raise WizardError('La identidad de una cuenta cambió; no se detienen servicios.')
+        result = subprocess.run(['pgrep', '-u', str(item['uid'])], capture_output=True)
+        if result.returncode != 1:
+            raise WizardError('Hay sesiones/procesos de una cuenta de casa; detener está bloqueado.')
+
+
+def start_managed():
+    state = load_state()
+    if state.get('mode') == 'adopted':
+        verify_adopted(state)
+        result = subprocess.run(user_service(['is-active']), capture_output=True)
+        if result.returncode:
+            command(user_service(['enable', '--now']))
+    for name in state['units']:
+        if name == 'frp-443-route.service' and state.get('mode') == 'adopted':
+            # Never flush/reapply a live adopted routing table from a generic start action.
+            if subprocess.run(['systemctl', 'is-active', name], capture_output=True).returncode:
+                raise WizardError('La unidad de rutas está inactiva; requiere revisión manual sin reaplicar reglas.')
+            continue
+        result = subprocess.run(['systemctl', 'is-active', name], capture_output=True)
+        if result.returncode:
+            command(['systemctl', 'enable', '--now', name])
+    print('Servicios comprobados; los que estaban activos no se reiniciaron.')
+
+
+def check_egress():
+    state = load_state()
+    if state.get('mode') == 'adopted':
+        verify_adopted(state)
+    if state['role'] != 'vps' or state['phase'] != 'ready':
+        raise WizardError('Se necesita un puente VPS listo.')
+    home = command(['curl', '--noproxy', '', '--proxy', 'socks5h://127.0.0.1:19082', '--fail', '--silent', '--max-time', '18', 'https://api.ipify.org']).strip()
+    direct = command(['curl', '--noproxy', '*', '-4', '--fail', '--silent', '--max-time', '12', 'https://api.ipify.org']).strip()
+    if ipaddress.ip_address(home.decode()) == ipaddress.ip_address(direct.decode()):
+        raise WizardError('La salida del puente coincide con la VPS; revisar antes de cambiar cuentas.')
+    accounts = state.get('accounts', []) or [{'name': state['account'], 'uid': state['uid']}]
+    for item in accounts:
+        if pwd.getpwnam(item['name']).pw_uid != item['uid']:
+            raise WizardError('UID cambiado; no se prueba otra identidad.')
+        actual = command(['runuser', '-u', item['name'], '--', 'curl', '--noproxy', '*', '-4', '--fail', '--silent', '--max-time', '18', 'https://api.ipify.org']).strip()
+        if actual != home:
+            raise WizardError('Una cuenta no utiliza la salida doméstica esperada.')
+    # Verify the protected VPS account separately without reading its password.
+    try:
+        pwd.getpwnam('robert')
+    except KeyError:
+        pass
+    else:
+        actual = command(['runuser', '-u', 'robert', '--', 'curl', '--noproxy', '*', '-4', '--fail', '--silent', '--max-time', '18', 'https://api.ipify.org']).strip()
+        if actual != direct:
+            raise WizardError('La cuenta protegida no conserva la salida VPS.')
+    print('HTTPS y separación de salidas comprobadas; no se cambiaron servicios ni reglas.')
+    print('La prueba por UID no sustituye la autenticación real desde el iPhone.')
+
+
+def add_adopted_account(user):
+    state = load_state()
+    verify_adopted(state)
+    identity = pwd.getpwnam(user)
+    uid = identity.pw_uid
+    route_for(user, uid)
+    if user == 'robert' or uid == int(os.environ.get('SUDO_UID', '-1')):
+        raise WizardError('No se desvía la cuenta protegida/administrativa.')
+    if identity.pw_shell not in ('/bin/false', '/usr/sbin/nologin') or not identity.pw_gecos.startswith('sshm,'):
+        raise WizardError('Selecciona una cuenta de túnel creada en Netfree.')
+    if any(item['uid'] == uid for item in state['accounts']):
+        print('Esta cuenta ya sale por casa; no se cambió nada.')
+        return
+    if subprocess.run(['pgrep', '-u', str(uid)], capture_output=True).returncode != 1:
+        raise WizardError('La cuenta nueva tiene procesos activos; no se cambia su ruta.')
+    check_egress()
+    path = BRIDGE / 'route.sh'
+    old = path.read_text()
+    marker = '[ "$1" = start ]'
+    if old.count(marker) != 1:
+        raise WizardError('Script de rutas no reconocido; no se modifica.')
+    stops, starts, removals = [], [], []
+    for tool, table in [('iptables', ['-t', 'nat']), ('iptables', ['-t', 'filter']), ('ip6tables', [])]:
+        hook = [tool, '-w', *table, '-I', 'OUTPUT', '1', '-m', 'owner', '--uid-owner', str(uid), '-j', 'NF443TEST']
+        removal = [tool, '-w', *table, '-D', 'OUTPUT', '-m', 'owner', '--uid-owner', str(uid), '-j', 'NF443TEST']
+        starts.append(hook);removals.append(removal)
+        stops.append(' ' + shlex.join(removal) + ' || true')
+    # Stop hooks precede chain deletion; start hooks follow existing chain creation.
+    text = old.replace('if [ "$1" = stop ]; then', 'if [ "$1" = stop ]; then\n' + '\n'.join(stops), 1)
+    text += '\n# Netfree managed additional account\n'
+    text += 'if [ "$(id -u ' + user + ' 2>/dev/null || true)" = ' + str(uid) + ' ]; then\n'
+    text += '\n'.join(' ' + shlex.join(args) for args in starts) + '\nfi\n'
+    with tempfile.NamedTemporaryFile() as staged:
+        staged.write(text.encode());staged.flush();command(['sh', '-n', staged.name])
+    backup = STATE / ('route-before-' + secrets.token_hex(6) + '.sh')
+    write(backup, old)
+    inserted = []
+    try:
+        for add, remove in zip(starts, removals):
+            command(add);inserted.append(remove)
+        write(path, text, 0o700)
+        home = command(['curl', '--noproxy', '', '--proxy', 'socks5h://127.0.0.1:19082', '--fail', '--silent', '--max-time', '18', 'https://api.ipify.org']).strip()
+        actual = command(['runuser', '-u', user, '--', 'curl', '--noproxy', '*', '-4', '--fail', '--silent', '--max-time', '18', 'https://api.ipify.org']).strip()
+        if actual != home:
+            raise WizardError('La cuenta nueva no sale por casa; se revierte solo su cambio.')
+        state['accounts'] = sorted([*state['accounts'], {'name': user, 'uid': uid}], key=lambda item: item['uid'])
+        state['route_hash'] = hashlib.sha256(text.encode()).hexdigest()
+        save_state(state)
+    except BaseException:
+        write(path, old, 0o700)
+        for args in reversed(inserted):
+            subprocess.run(args, capture_output=True)
+        raise
+    print('Cuenta añadida a la salida de casa sin reiniciar ni sustituir las rutas anteriores.')
+
+
 def status():
     if (STATE / 'state.json').exists():
         state = load_state()
         print('FRP administrado:', state['role'], '|', state['phase'])
         if state.get('account'):
             print('Cuenta de casa:', state['account'])
+        if state.get('mode') == 'adopted':
+            print('Instalación existente adoptada sin migrar configuraciones.')
+            print('Cuentas de casa:', ', '.join(item['name'] for item in state['accounts']))
+            result = subprocess.run(user_service(['is-active']), capture_output=True, text=True)
+            print('frps (unidad de usuario):', result.stdout.strip() or 'desconocido')
         units = state['units']
     elif BRIDGE.exists() or HOME.exists() or CONFIG.exists():
         print('FRP existente detectado: modo consulta; no se reinstala ni modifica.')
@@ -472,12 +676,17 @@ def status():
 
 def stop_managed():
     state = load_state()
+    if state.get('mode') == 'adopted':
+        verify_adopted(state)
+    active_account_guard(state)
     # Retain route/filter to fail closed for authenticated sessions, including after reboot.
     units = [u for u in state['units'] if u != 'frp-443-route.service']
     if not units:
         print('No hay servicios propios registrados para detener; consulta la preparación parcial.')
         return
     command(['systemctl', 'disable', '--now', *units])
+    if state.get('mode') == 'adopted':
+        command(user_service(['disable', '--now']))
     print('Servicios propios detenidos. El bloqueo de la cuenta de casa se conserva.')
     print('SSH, Stunnel y BadVPN originales permanecen intactos. Retirada completa: ver guía.')
 
@@ -487,7 +696,9 @@ def menu():
         print('\nNetfree | FRP - salida por casa\n'
               '1 Preparar VPS nueva\n2 Importar paquete en servidor de casa\n'
               '3 Asignar salida a una cuenta SSH nueva\n4 Estado (solo consulta)\n'
-              '5 Detener módulo administrado (conservar bloqueo)\n6 Guía de instalación\n0 Volver')
+              '5 Detener módulo administrado (sin sesiones; conservar bloqueo)\n6 Guía de instalación\n'
+              '7 Adoptar FRP existente sin reiniciarlo\n8 Comprobar salidas (sin cambios)\n'
+              '9 Iniciar solo servicios detenidos\n0 Volver')
         choice = input('Opción > ').strip()
         if choice == '0':
             return
@@ -504,7 +715,8 @@ def menu():
                     setup_home(path)
             elif choice == '3':
                 user = input('Cuenta nueva creada desde Netfree (sin sesiones): ').strip()
-                path = input('Ruta del home-known-hosts recibido por SCP verificado: ').strip()
+                adopted = (STATE / 'state.json').exists() and load_state().get('mode') == 'adopted'
+                path = '' if adopted else input('Ruta del home-known-hosts recibido por SCP verificado: ').strip()
                 if input('Solo esta cuenta saldrá por casa. Escribe APLICAR: ') == 'APLICAR':
                     configure_account(user, path)
             elif choice == '4':
@@ -514,6 +726,14 @@ def menu():
                     stop_managed()
             elif choice == '6':
                 print(GUIDE)
+            elif choice == '7':
+                if input('Solo registrar la instalación actual. Escribe ADOPTAR: ') == 'ADOPTAR':
+                    adopt_existing()
+            elif choice == '8':
+                check_egress()
+            elif choice == '9':
+                if input('Iniciar únicamente servicios dedicados inactivos. Escribe INICIAR: ') == 'INICIAR':
+                    start_managed()
             else:
                 print('Opción inválida.')
         except (WizardError, RuntimeError) as error:
@@ -528,11 +748,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--status', action='store_true', help='Consultar sin instalar ni cambiar servicios')
     parser.add_argument('--home', type=Path, help='Importar un paquete privado generado en la VPS')
+    parser.add_argument('--adopt', action='store_true', help='Registrar la VPS FRP existente sin cambiar servicios/rutas')
+    parser.add_argument('--check', action='store_true', help='Comprobar salidas mediante HTTPS, sin reconfigurar')
     args = parser.parse_args()
     if args.status:
         status()
     elif args.home:
         setup_home(args.home)
+    elif args.adopt:
+        adopt_existing()
+    elif args.check:
+        check_egress()
     else:
         menu()
 

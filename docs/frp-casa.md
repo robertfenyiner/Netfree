@@ -3,7 +3,7 @@
 Estado verificado el **12 de diciembre de 2026**, hora de Bogotá. Versión usada:
 **FRP 0.72.1** en ambos extremos. Esta guía documenta la prueba instalada y las plantillas para repetirla.
 El asistente de **Protocolos y herramientas → F · FRP / salida por casa** facilita
-instalaciones nuevas; las ya existentes se conservan en modo consulta.
+instalaciones nuevas y puede adoptar el ensayo existente sin reiniciarlo.
 
 ## Asistente integrado en el menú
 
@@ -41,14 +41,56 @@ documentada más abajo y exige cerrar primero las sesiones de casa.
 El estado propio se guarda en `/etc/netfree/frp-manager/state.json` y el frps nuevo
 usa `netfree-frp-server.service` con usuario sin privilegios. Esto difiere de la
 unidad de usuario `frp-test-frps` del ensayo original, descrita más abajo.
-No se adopta automáticamente el ensayo que ya está funcionando: se muestra su
-estado sin tocar sus contraseñas, reglas, servicios ni sesiones. Las instalaciones
+El ensayo existente se detecta primero en modo consulta. La opción **7 · Adoptar**
+lo registra sin tocar contraseñas, reglas, servicios ni sesiones; no hay migración
+ni sustitución de sus archivos privados. Las instalaciones
 parciales tampoco se sobrescriben; inspeccionar el estado antes de retirarlas o repetir.
 
 Las plantillas del asistente están empaquetadas en `install/frp_templates.json`;
 las pruebas comprueban que coincidan con `deploy/frp/templates/`. Tras cambiar una
 plantilla hay que actualizar ambos. Certificados de prueba: hojas 60 días, CA 90;
 la renovación sigue siendo una tarea explícita, no automática.
+
+### Administrar el ensayo que ya estaba instalado
+
+En la VPS, la opción **7 · Adoptar FRP existente sin reiniciarlo** (CLI:
+`python3 frp.py --adopt`) comprueba los tres servicios del puente, la unidad de
+usuario `frp-test-frps` de `frp-deploy`, las selecciones UID de NAT/filter/IPv6 y
+los permisos/sintaxis del script de rutas. Rechaza reglas ambiguas, diferencias
+entre familias o que `robert` esté desviado a casa. Si todo coincide, escribe
+únicamente metadata privada en `/etc/netfree/frp-manager/state.json`.
+
+No reinicia ni recarga servicios, no mueve los archivos de FRP y no lee sus tokens,
+contraseñas, claves privadas ni bases de cuentas. Adoptar de nuevo es idempotente.
+La unidad frps continúa siendo una **unidad de usuario**, no se transforma en un
+servicio root distinto.
+
+Después de adoptar:
+
+- **4 · Estado:** muestra frps y puente, además de las cuentas domésticas adoptadas.
+- **8 · Comprobar salidas:** prueba HTTPS por SOCKS y por cada UID doméstico; verifica
+  que `robert` conserve salida VPS. Son solicitudes de prueba sin reconfiguración.
+- **9 · Iniciar solo servicios detenidos:** no reinicia los activos. No reaplica
+  automáticamente la unidad de rutas adoptada si está inactiva: pide revisión manual.
+- **3 · Asignar salida:** admite una cuenta de túnel nueva creada en Netfree, sin
+  procesos activos. Añade solo sus hooks UID a las cadenas existentes, conserva los
+  anteriores y guarda la persistencia con copia de reversión. Si falla la prueba,
+  retira únicamente los hooks nuevos y restaura el script; no vacía otras reglas.
+- **5 · Detener:** exige la confirmación local y se bloquea si hay sesiones/procesos
+  de cualquier cuenta de casa. Conserva la ruta/filtro para impedir fallback directo.
+  No detiene SSH22, Stunnel443 ni BadVPN originales.
+
+El asistente detecta cambios externos en los UID o el script y bloquea modificaciones
+hasta revisarlos. No renombra, elimina ni cambia la contraseña de cuentas al adoptar.
+No cambia la asignación de `robert`, `robert-casa` o la cuenta de ensayo `frp-casa`.
+Las nuevas cuentas mantienen sus propias contraseñas de Netfree; este menú no copia
+contraseñas entre usuarios.
+
+La administración desde la VPS se limita al frps y al puente locales. Los servicios
+domésticos siguen administrándose en casa; la comprobación HTTPS verifica el camino
+hasta su salida, pero no instala acceso administrativo remoto al servidor doméstico.
+La adopción del ensayo no crea un paquete doméstico nuevo ni permite regenerar sus
+credenciales: esa función corresponde a **preparar VPS nueva**, no a una migración.
 
 ## 1. Qué se consiguió
 
