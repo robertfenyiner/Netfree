@@ -72,6 +72,10 @@ el estado. No requiere reinstalar Netfree. Las instalaciones anteriores se detec
 en modo consulta; la opción **7 · Adoptar** permite registrarlas sin reinicios ni
 cambios de rutas o credenciales. No se sobrescriben automáticamente.
 
+Al crear una cuenta SSH se puede elegir **VPS** (predeterminada) o **casa**. La salida
+doméstica requiere un puente FRP ya listo y verificado; las cuentas existentes no
+se reasignan. Si falla la asignación, la cuenta nueva queda bloqueada.
+
 ## Prueba anterior con Cloudflare (retirada)
 
 Este experimento fue retirado del servidor doméstico. Se conserva únicamente como

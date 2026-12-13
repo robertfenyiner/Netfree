@@ -392,16 +392,94 @@ block_user() {
 }
 msg -bar3
 
+nf_choose_user_egress() {
+    NF_NEW_EGRESS=vps
+    local choice
+    while true; do
+        printf '\nSalida de la nueva cuenta SSH\n  1  VPS (predeterminada)\n  2  Casa mediante FRP (TCP IPv4 80/443)\n  0  Cancelar\n'
+        read -r -p 'Selecciona salida [1] > ' choice || return 1
+        case "$choice" in
+            '' | 1) NF_NEW_EGRESS=vps; return 0 ;;
+            2) NF_NEW_EGRESS=home; return 0 ;;
+            0) printf 'Creacion cancelada.\n'; return 1 ;;
+            *) printf 'Opcion invalida.\n' ;;
+        esac
+    done
+}
+
+nf_prepare_user_egress() {
+    case "${1:-vps}" in
+        vps) return 0 ;;
+        home)
+            if [[ ! -s /etc/VPS-MX/protocolos/frp.py ]]; then
+                printf 'No esta instalado el modulo FRP; no se creara la cuenta.\n'
+                return 1
+            fi
+            python3 /etc/VPS-MX/protocolos/frp.py --home-ready --candidate "$2"
+            ;;
+        *) printf 'Salida no valida; no se creara la cuenta.\n'; return 1 ;;
+    esac
+}
+
+nf_attach_new_user_egress() {
+    local user="$1" route="$2" expected_uid="$3" actual_uid
+    [[ "${NF_ACCOUNT_CREATED:-}" == "$user:$expected_uid" ]] || return 1
+    [[ "$expected_uid" =~ ^[0-9]+$ && "$expected_uid" -ge 1000 ]] || return 1
+    actual_uid=$(id -u "$user") || return 1
+    [[ "$actual_uid" == "$expected_uid" ]] || return 1
+    case "$route" in
+        vps)
+            [[ -s /etc/VPS-MX/protocolos/frp.py ]] || return 0
+            if python3 /etc/VPS-MX/protocolos/frp.py --ensure-vps-user "$user"; then
+                return 0
+            fi
+            ;;
+        home)
+            if python3 /etc/VPS-MX/protocolos/frp.py --assign-home "$user"; then
+                return 0
+            fi
+            ;;
+        *) return 1 ;;
+    esac
+    # This helper is called only after successful creation and UID verification.
+    # Keep a failed account expired/locked, never silently enable a different exit.
+    if usermod --lock --expiredate 1970-01-02 "$user"; then
+        printf 'Cuenta nueva BLOQUEADA: no se pudo verificar su salida. Revisa FRP antes de habilitarla.\n'
+    else
+        printf 'ERROR: no se pudo bloquear la cuenta nueva; requiere revision inmediata.\n'
+    fi
+    return 1
+}
+
 add_user() {
 	#nome senha Dias limite
 	getent passwd "$1" >/dev/null && return 1
+	local nf_egress="${5:-vps}" nf_created_uid NF_ACCOUNT_CREATED
+	nf_prepare_user_egress "$nf_egress" "$1" || return 1
 	valid=$(date '+%C%y-%m-%d' -d " +$3 days") && datexp=$(date "+%F" -d " + $3 days")
 	pass=$(perl -e 'print crypt($ARGV[0], "password")' $2)
 	if useradd -M -s /bin/false -e ${valid} -K PASS_MAX_DAYS=$3 -p $pass -c sshm,$3 $1; then
-		echo "$2" >/etc/VPS-MX/passw/$1
-		echo "$1 $valid $4" >>/etc/VPS-MX/VPS-MXuser
-		# echo "$1|$2|${valid}|$4" >> /etc/VPS-MX/VPS-MXuser
-		echo "$1 $2 ${valid} $4" >>/etc/userssh
+		nf_created_uid=$(id -u "$1") || return 1
+		NF_ACCOUNT_CREATED="$1:$nf_created_uid"
+		(
+			umask 077
+			printf '%s\n' "$2" >"/etc/VPS-MX/passw/$1" &&
+			printf '%s %s %s\n' "$1" "$valid" "$4" >>/etc/VPS-MX/VPS-MXuser &&
+			printf '%s %s %s %s\n' "$1" "$2" "$valid" "$4" >>/etc/userssh &&
+			chmod 0600 "/etc/VPS-MX/passw/$1" /etc/userssh
+		) || {
+			if ! usermod --lock --expiredate 1970-01-02 "$1"; then
+				printf "ERROR: requiere revision inmediata de la cuenta nueva.\n"
+			fi
+			printf "No se completaron los registros privados; revisa la cuenta nueva antes de habilitarla.\n"
+			return 1
+		}
+		nf_attach_new_user_egress "$1" "$nf_egress" "$nf_created_uid" || return 1
+		if [[ "$nf_egress" == home ]]; then
+			printf "Salida: Casa mediante FRP (TCP IPv4 80/443). DNS/UDP por VPS.\n"
+		else
+			printf "Salida: VPS.\n"
+		fi
 		msg -bar
 		msg -ne "$(fun_trans "  >> IP del Servidor"): " && echo -e "$IP"
 		msg -ne "$(fun_trans "  >> Usuario"): " && echo -e "$1"
@@ -1193,7 +1271,8 @@ new_user() {
 	echo ""
 	clear
 
-	add_user "${nomeuser}" "${senhauser}" "${diasuser}" "${limiteuser}" #&& msg -ama "$(fun_trans "            Usuario Creado con Exito")" || msg -verm "$(fun_trans "         Error, Usuario no creado")"
+	nf_choose_user_egress || return 0
+		add_user "${nomeuser}" "${senhauser}" "${diasuser}" "${limiteuser}" "$NF_NEW_EGRESS" #&& msg -ama "$(fun_trans "            Usuario Creado con Exito")" || msg -verm "$(fun_trans "         Error, Usuario no creado")"
 
 	msg -bar
 	msg -ne " Enter Para Continuar" && read -r

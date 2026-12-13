@@ -383,12 +383,14 @@ def route_for(user, uid):
 
 def configure_account(user, host_file):
     state = load_state()
-    if state.get('mode') == 'adopted':
+    if state.get('mode') == 'adopted' or (state.get('phase') == 'ready' and state.get('accounts')):
         return add_adopted_account(user)
     if state['role'] != 'vps' or state['phase'] != 'prepared' or state.get('account'):
         raise WizardError('Esta operación requiere una VPS preparada sin cuenta asignada.')
     identity = pwd.getpwnam(user)
     script = route_for(user, identity.pw_uid)
+    if user in ('root', 'robert'):
+        raise WizardError('La cuenta protegida conserva la salida VPS.')
     if identity.pw_shell not in ('/bin/false', '/usr/sbin/nologin') or not identity.pw_gecos.startswith('sshm,'):
         raise WizardError('Selecciona una cuenta de túnel creada desde Netfree, no una cuenta administrativa.')
     if identity.pw_uid == int(os.environ.get('SUDO_UID', '-1')):
@@ -450,7 +452,8 @@ def configure_account(user, host_file):
         command(['systemctl', 'stop', *reversed(BRIDGE_UNITS)])
         raise
     command(['systemctl', 'enable', *BRIDGE_UNITS])
-    state.update(phase='ready', account=user, uid=identity.pw_uid)
+    state.update(phase='ready', account=user, uid=identity.pw_uid,
+                 accounts=[{'name': user, 'uid': identity.pw_uid}], route_hash=adoption_fingerprint())
     save_state(state)
     print('Salida doméstica comprobada para', user, '. SSH/TLS original intacto.')
     print('Solo TCP IPv4 80/443. DNS y BadVPN UDP mantienen la salida de la VPS.')
@@ -498,8 +501,45 @@ def adoption_fingerprint():
 def verify_adopted(state):
     if state.get('mode') != 'adopted' or state.get('role') != 'vps':
         raise WizardError('Esta operación requiere una VPS adoptada.')
+    verify_routed(state)
+
+
+def verify_routed(state):
+    if state.get('role') != 'vps' or state.get('phase') != 'ready' or not state.get('accounts') or not state.get('route_hash'):
+        raise WizardError('El puente no tiene una configuración de rutas administrada y lista.')
     if state['route_hash'] != adoption_fingerprint() or state['accounts'] != route_accounts():
         raise WizardError('La configuración cambió fuera del asistente; revisa el estado antes de modificarla.')
+
+
+def home_ready(candidate=None):
+    if candidate:
+        route_for(candidate, 1000)
+        if candidate in ('root', 'robert'):
+            raise WizardError('Esta cuenta está reservada para la salida VPS.')
+    state = load_state()
+    verify_routed(state)
+    for name in BRIDGE_UNITS:
+        if command(['systemctl', 'is-active', name]).strip() != b'active':
+            raise WizardError('El puente de casa está detenido; no se crea una cuenta con salida doméstica.')
+    server = user_service(['is-active']) if state.get('mode') == 'adopted' else ['systemctl', 'is-active', SERVER]
+    if command(server).strip() != b'active':
+        raise WizardError('El servidor FRP está detenido.')
+    check_egress()
+    print('Salida de casa lista para una cuenta nueva.')
+
+
+def ensure_vps_user(user):
+    identity = pwd.getpwnam(user)
+    for args in [['iptables', '-t', 'nat', '-S', 'OUTPUT'], ['iptables', '-S', 'OUTPUT'], ['ip6tables', '-S', 'OUTPUT']]:
+        for line in command(args).decode().splitlines():
+            if '-j NF443TEST' not in line:
+                continue
+            selected = re.fullmatch(r'-A OUTPUT -m owner --uid-owner (\d+) -j NF443TEST', line)
+            if not selected:
+                raise WizardError('Hay una selección UID FRP ambigua; no se asigna VPS automáticamente.')
+            if identity.pw_uid == int(selected.group(1)):
+                raise WizardError('El UID nuevo conserva una ruta de casa; revisa las reglas antes de habilitarlo.')
+    print('La cuenta conserva la salida de la VPS; no se modificaron reglas.')
 
 
 def adopt_existing():
@@ -597,7 +637,10 @@ def check_egress():
 
 def add_adopted_account(user):
     state = load_state()
-    verify_adopted(state)
+    if state.get('mode') == 'adopted':
+        verify_adopted(state)
+    else:
+        verify_routed(state)
     identity = pwd.getpwnam(user)
     uid = identity.pw_uid
     route_for(user, uid)
@@ -715,8 +758,8 @@ def menu():
                     setup_home(path)
             elif choice == '3':
                 user = input('Cuenta nueva creada desde Netfree (sin sesiones): ').strip()
-                adopted = (STATE / 'state.json').exists() and load_state().get('mode') == 'adopted'
-                path = '' if adopted else input('Ruta del home-known-hosts recibido por SCP verificado: ').strip()
+                routed = (STATE / 'state.json').exists() and load_state().get('phase') == 'ready' and load_state().get('accounts')
+                path = '' if routed else input('Ruta del home-known-hosts recibido por SCP verificado: ').strip()
                 if input('Solo esta cuenta saldrá por casa. Escribe APLICAR: ') == 'APLICAR':
                     configure_account(user, path)
             elif choice == '4':
@@ -750,6 +793,10 @@ def main():
     parser.add_argument('--home', type=Path, help='Importar un paquete privado generado en la VPS')
     parser.add_argument('--adopt', action='store_true', help='Registrar la VPS FRP existente sin cambiar servicios/rutas')
     parser.add_argument('--check', action='store_true', help='Comprobar salidas mediante HTTPS, sin reconfigurar')
+    parser.add_argument('--home-ready', action='store_true', help='Comprobar casa antes de crear una cuenta')
+    parser.add_argument('--candidate', metavar='USUARIO', help='Validar el nombre de una cuenta doméstica antes de crearla')
+    parser.add_argument('--assign-home', metavar='USUARIO', help='Asignar salida doméstica a una cuenta Netfree nueva')
+    parser.add_argument('--ensure-vps-user', metavar='USUARIO', help='Rechazar UID con ruta de casa; nunca modifica reglas')
     args = parser.parse_args()
     if args.status:
         status()
@@ -759,6 +806,12 @@ def main():
         adopt_existing()
     elif args.check:
         check_egress()
+    elif args.home_ready:
+        home_ready(args.candidate)
+    elif args.assign_home:
+        add_adopted_account(args.assign_home)
+    elif args.ensure_vps_user:
+        ensure_vps_user(args.ensure_vps_user)
     else:
         menu()
 

@@ -51,6 +51,49 @@ las pruebas comprueban que coincidan con `deploy/frp/templates/`. Tras cambiar u
 plantilla hay que actualizar ambos. Certificados de prueba: hojas 60 días, CA 90;
 la renovación sigue siendo una tarea explícita, no automática.
 
+### Elegir salida al crear un usuario SSH
+
+En **Administrar cuentas SSH → Crear usuario**, después de introducir nombre,
+contraseña, duración y límite, Netfree pregunta:
+
+```text
+Salida de la nueva cuenta SSH
+  1  VPS (predeterminada)
+  2  Casa mediante FRP (TCP IPv4 80/443)
+  0  Cancelar
+```
+
+ENTER elige VPS. Cancelar no crea ninguna cuenta. La elección se aplica solo al
+usuario nuevo; `robert`, `robert-casa` y los demás usuarios existentes conservan
+contraseña, fecha, límite y ruta. Reutilizar un nombre existente se rechaza antes
+de actuar. Los flujos de restauración anteriores, sin elección explícita, conservan
+VPS como valor predeterminado.
+
+Casa requiere que el puente esté **listo**, con clave host verificada y rutas
+administradas: en una instalación nueva, completar primero la preparación y la
+primera asignación desde F · FRP. En la instalación adoptada actual ya está listo.
+La comprobación previa valida el nombre y el puente antes de crear la cuenta;
+después se añaden solo las reglas de su UID mediante el administrador FRP, sin
+reiniciar servicios ni reemplazar los UID existentes. La contraseña sigue siendo
+la introducida para esa cuenta; no se copia desde otro usuario.
+
+Si falla la asignación posterior, la cuenta recién creada queda **bloqueada y
+expirada**, con sus registros privados para revisión. No se muestra como creación
+exitosa ni se habilita silenciosamente con otra salida. Revisar el fallo y la ruta
+antes de desbloquear y restablecer su vencimiento; no basta con cambiar la contraseña.
+No se elimina automáticamente la cuenta ni se toca a los usuarios anteriores.
+
+VPS no requiere que casa esté conectada. Si el módulo detecta que el UID nuevo
+conserva una regla de una cuenta de casa borrada previamente, rechaza habilitarlo
+como VPS y exige revisión. Esto evita heredar una salida por reutilización de UID;
+no borra reglas de otros usuarios automáticamente.
+
+La integración del panel usa CLI locales del módulo: `--home-ready --candidate NOMBRE`
+para comprobar previamente, `--assign-home NOMBRE` para asignar después de crear,
+y `--ensure-vps-user NOMBRE` para comprobar que una cuenta VPS no herede reglas.
+No pasan contraseñas por esos argumentos. Los registros nuevos de credenciales
+se guardan con permisos 0600.
+
 ### Administrar el ensayo que ya estaba instalado
 
 En la VPS, la opción **7 · Adoptar FRP existente sin reiniciarlo** (CLI:
