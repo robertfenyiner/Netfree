@@ -762,8 +762,76 @@ Reversión de la VPS:
 python3 /etc/VPS-MX/protocolos/frp_full.py --rollback
 ```
 
-Detiene solo el perfil completo, restaura sus metadatos previos y mantiene los
+Detiene solo el perfil completo, retira sus metadatos del estado actual y mantiene los
 puentes base/Plex. Reconectar el teléfono. Conserva archivos para inspección:
 una reinstalación posterior exige revisar esa preparación existente. La reversión
 de VPS no retira las guardas domésticas ni estrecha PermitOpen de casa;
 su copia anterior está en `/opt/netfree-full-home/sshd-before.conf`.
+
+
+## Estado de las pruebas de Apple y cierre del diagnóstico
+
+Registro del 13 de diciembre de 2026, zona America/Bogota. El usuario pidió
+dejar pendiente este diagnóstico y conservar en Git el trabajo realizado.
+La ampliación de puertos permanece activa; no se ejecutó la reversión.
+
+### Resultado confirmado en el iPhone
+
+| Red y perfil | Suscripciones de App Store |
+| --- | --- |
+| WiFi normal, sin HTTP Injector | Carga |
+| WiFi con HTTP Injector | Carga |
+| Datos móviles 5G con `robert` (salida VPS) | No carga; queda girando |
+| Datos móviles 5G con `robert-casa` (salida casa) | No carga; queda girando |
+
+App Store tiene permitido usar datos móviles. Abrir la misma pantalla desde
+Ajustes → nombre de la cuenta → Suscripciones tampoco resolvió el fallo.
+Desactivar Cloudflare DNS en HTTP Injector y reconectar tampoco lo resolvió.
+En las capturas revisadas estaban activos Reenvío de DNS y Ruta por defecto;
+no se observó una opción explícita equivalente a Include All Networks.
+No afirmar que Ruta por defecto prueba la inclusión de todos los servicios de iOS.
+
+### Comprobaciones realizadas sin modificar la conexión
+
+- Las pruebas HTTPS IPv4 desde los dos usuarios recibieron respuesta de
+  apps.apple.com (301), buy.itunes.apple.com (200), finance-app.itunes.apple.com
+  (200) e idmsa.apple.com (200). Son sondas públicas sin sesión de Apple:
+  no validan la operación autenticada de consultar suscripciones.
+- account.apple.com respondió 403 desde ambas rutas; ese resultado aislado
+  no demuestra la causa del fallo del iPhone.
+- La sonda IPv6 a finance-app.itunes.apple.com respondió 200 con `robert`.
+  El perfil doméstico continúa bloqueando TCP IPv6 por diseño.
+- Durante un intento en 5G confirmado por el usuario, se observaron conexiones
+  IPv4 del UID doméstico y consultas DNS, sin incremento de rechazos IPv4 en
+  NFFULL. Hubo rechazos IPv6. Esa observación no permite atribuir los flujos
+  a una app concreta ni demostrar que IPv6 sea la causa.
+- Se observaron retransmisiones en una conexión pública TCP 443, pero no se
+  confirmó que perteneciera al intento del iPhone. No se cambió MTU/MSS ni se
+  diagnosticó un problema de MTU a partir de ese dato.
+
+Conclusión: el fallo no es exclusivo de FRP o de la salida doméstica. La matriz
+lo acota a la combinación de red móvil y túnel; no identifica una causa única.
+Las hipótesis de rutas fuera del túnel, diferencias DNS, transporte o tratamiento
+del tráfico móvil siguen sin confirmar. Abrir todos los puertos públicos IPv4
+no resolvió esta pantalla de Apple y no garantiza compatibilidad con toda app.
+
+Si se retoma: el siguiente dato solicitado era el registro de HTTP Injector
+durante un intento fallido en 5G, limitado a errores de conexión/canales/DNS,
+sin credenciales ni contenido de cuentas. No se recibió antes de pausar.
+Contrastar los tiempos con observación del servidor antes de cambiar reglas.
+
+### Qué quedó implementado y publicado
+
+- FRP administrable desde el menú Netfree, selección de salida VPS/casa al crear
+  cuentas y perfil paralelo para puertos públicos IPv4, UDP y DNS por casa.
+- Guía de instalación, configuración adicional, restricciones y reversión en
+  este documento; código en install/frp.py e install/frp_full.py y plantillas
+  públicas en deploy/frp/templates e install/frp_templates.json.
+- El cambio funcional está en el commit
+  `924b8ddc6607496cce5b6cf1a77b857109465aa9`; la batería de 136 pruebas pasó
+  durante esa implementación, además de validación de sintaxis y reglas generadas.
+- Esta actualización de cierre es solo documental: no reinicia servicios,
+  cambia cuentas, contraseñas, certificados, firewall o rutas en los servidores.
+
+No se guardan en Git capturas de cuentas, registros personales, claves, tokens,
+contraseñas, paquetes privados ni directorios reales de configuración.
